@@ -235,7 +235,13 @@ void ui_event_WIFIStart(lv_event_t * e)
 
     if(event_code == LV_EVENT_RELEASED) {
         WIFIStart(e);
-        wificonfig_flag = true;
+        if (WiFi.status() == WL_CONNECTED) {
+            // 已连接：本按钮此时文本为"更新天气时间"，仅请求刷新天气/时间，不进入配网
+            weather_request_refresh();
+        } else {
+            // 未连接：本按钮文本为"启动无线配网"，进入配网门户
+            wificonfig_flag = true;
+        }
     }
 }
 
