@@ -1786,7 +1786,7 @@ const char index_html[] PROGMEM = R"rawliteral(
                  void *arg, uint8_t *data, size_t len) {
       switch (type) {
         case WS_EVT_CONNECT:
-          Serial.printf("WebSocket客户端 #%u 已连接 - %s\n", client->id(), client->remoteIP().toString().c_str());
+          Serial.printf("WebSocket客户端 #%u 已连接\n", client->id());
           // 高频传感器广播(100ms)下，客户端稍慢就会把发送队列塞满。
           // 默认行为(队列满即断开)会导致周期掉线重连，而重连会重新下发配置，
           // 覆盖用户正在编辑的配置输入框 —— 改为丢弃旧消息而不是断开连接。
@@ -1817,7 +1817,10 @@ void setupWebSocket() {
 void setupWebServer() {
     // 路由处理
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-      request->send(200, "text/html; charset=UTF-8", index_html);
+      // 用 (uint8_t*, len) 重载 → AsyncProgmemResponse：直接从 PROGMEM 流式读取页面，
+      // 避免把 ~49KB 页面整体拷贝进堆内存 String（AsyncBasicResponse 路径），
+      // 减轻堆压力（WebSocket 高频广播已占用大量堆），降低页面打开时内存耗尽重启的风险。
+      request->send(200, "text/html; charset=UTF-8", (const uint8_t *)index_html, strlen_P(index_html));
     });
 
     server.begin();
