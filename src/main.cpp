@@ -7,6 +7,12 @@ void setup()
     #endif
 
     gpio_init(); /* Initialize the GPIO */
+    // 出厂重置检查：/api/reset 重启前落盘 pending 标志 → 此处擦除全部 NVS 并自动配网
+    // （必须先于 flash_init()，使 load_* 读到的是擦除后的默认值）
+    if (factory_reset_check())
+    {
+        wificonfig_flag = true; // 自动进入配网门户（NVS 已擦，无凭据 → wificonnect 跳过自动连接）
+    }
     flash_init(); /* Initialize the flash */
     load_web_config(); /* Load the web configuration */
 

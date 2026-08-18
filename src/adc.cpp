@@ -1,4 +1,5 @@
 #include <adc.h>
+#include <variables.h>
 
 lv_timer_t* adc_timer;
 float voltage0;
@@ -58,6 +59,7 @@ void readVoltages() {
     temperature_buffer[temperature_index] = temperature; // 存储新值
     temperature_index = (temperature_index + 1) % TEMPERATURE_SAMPLES; // 更新索引
     temperature_average = temperature_sum / TEMPERATURE_SAMPLES; // 计算平均值
+    sensors_ready = true; // 首次采样完成（与 ina219_task 双保险置位）
 }
 
 void adc_task(lv_timer_t *timer)

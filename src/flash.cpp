@@ -1,4 +1,5 @@
 #include <flash.h>
+#include <nvs_flash.h>
 
 Preferences flash;
 
@@ -122,4 +123,32 @@ void delete_wifi_config()
     flash.remove("sta_ssid");
     flash.remove("sta_pwd");
     flash.end();
+}
+
+// ===== 出厂重置 pending 标志（/api/reset 重启前落盘，启动阶段消费）=====
+
+void save_factory_reset_pending(bool pending)
+{
+    flash.begin("setting");
+    flash.putBool("factory_reset_pending", pending);
+    flash.end();
+}
+
+// 启动阶段调用（须在 load_setting/load_wifi_config 之前）：
+// 检测到 pending 标志 → 擦除全部 NVS（setting/storage/WiFiManager/ota 所有命名空间）。
+// 标志本身随擦除消失，无需手动清除；调用方擦除后继续正常加载（缺失键 → 默认值）。
+// 返回 true 表示执行了擦除（调用方应置 wificonfig_flag 自动进入配网门户）。
+bool factory_reset_check()
+{
+    flash.begin("setting");
+    bool pending = flash.getBool("factory_reset_pending", false);
+    flash.end();
+    if (!pending)
+    {
+        return false;
+    }
+    Serial.println(F("[FACTORY] 检测到出厂重置标志，擦除全部 NVS ..."));
+    nvs_flash_erase();
+    Serial.println(F("[FACTORY] NVS 已擦除，所有设置回默认，即将自动进入配网门户"));
+    return true;
 }

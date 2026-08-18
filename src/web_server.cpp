@@ -1,5 +1,8 @@
 #include <web_server.h>
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
 static AsyncWebServer server(80);
 AsyncWebSocket ws("/ws"); // 创建WebSocket对象
 unsigned long lastTime = 0;
@@ -1589,18 +1592,23 @@ const char index_html[] PROGMEM = R"rawliteral(
       }
     }
     
-    // 发送所有开关状态（可指定特定客户端或发送给所有客户端）
-    void sendSwitchStates(AsyncWebSocketClient *client) {
-      // 创建包含开关状态的JSON文档
-      JsonDocument doc;
-      
-      JsonObject switches = doc["switches"].to<JsonObject>();
+    // 构建 6 键开关状态对象（单一来源：WS 广播与 REST /api/* 响应共用）
+    // 注：ArduinoJson 7 的 .to<JsonObject>() 返回右值，故按值传参（轻量句柄）
+    void buildSwitchesJson(JsonObject switches) {
       switches["typeC32"] = USBC32_Switch;
       switches["typeC1"] = USBC1_Switch;
       switches["usbA"] = USBA_Switch;
       switches["fan"] = fan_switch;
       switches["fanTemp"] = tempcontrol_fan;
       switches["chargeLed"] = led_enabled;
+    }
+
+    // 发送所有开关状态（可指定特定客户端或发送给所有客户端）
+    void sendSwitchStates(AsyncWebSocketClient *client) {
+      // 创建包含开关状态的JSON文档
+      JsonDocument doc;
+
+      buildSwitchesJson(doc["switches"].to<JsonObject>());
       
       // 将JSON文档序列化为字符串
       String jsonString;
@@ -1643,7 +1651,37 @@ const char index_html[] PROGMEM = R"rawliteral(
     }
     
     // ===== 开关状态控制函数 =====
-    
+
+    // 6 键开关分派表（单一来源：REST 白名单校验与类型→setter 分派共用，
+    // 取代原先散落在 setSwitch/handleWebSocketMessage 中的两份 if/else 副本）
+    typedef void (*SwitchSetterFn)(bool);
+    struct SwitchBinding {
+      const char *key;
+      SwitchSetterFn set;
+    };
+    static const SwitchBinding kSwitchTable[6] = {
+      {"typeC32", setTypeC32Output},
+      {"typeC1", setTypeC1Output},
+      {"usbA", setUSBAOutput},
+      {"fan", setFan},
+      {"fanTemp", setFanTempControl},
+      {"chargeLed", setChargeLed},
+    };
+
+    // 按 6 键之一查找绑定；未知类型（含 typo，如历史 bug "typeC31"）返回 nullptr
+    static const SwitchBinding *findSwitchBinding(const char *key) {
+      for (int i = 0; i < 6; i++) {
+        if (strcmp(key, kSwitchTable[i].key) == 0) return &kSwitchTable[i];
+      }
+      return nullptr;
+    }
+
+    // 按类型执行开关设置（未知类型静默忽略，保持原 setSwitch 语义）
+    static void applySwitchByType(const char *type, bool state) {
+      const SwitchBinding *b = findSwitchBinding(type);
+      if (b) b->set(state);
+    }
+
     // 切换指定开关的状态（开->关 或 关->开）
     void toggleSwitch(const String& switchType) {
       if (switchType == "typeC32") {
@@ -1671,25 +1709,8 @@ const char index_html[] PROGMEM = R"rawliteral(
     
     // 直接设置指定开关为特定状态
     void setSwitch(const String& switchType, bool state) {
-      if (switchType == "typeC32") {
-        setTypeC32Output(state);
-      } 
-      else if (switchType == "typeC1") {
-        setTypeC1Output(state);
-      }
-      else if (switchType == "usbA") {
-        setUSBAOutput(state);
-      } 
-      else if (switchType == "fan") {
-        setFan(state);
-      } 
-      else if (switchType == "fanTemp") {
-        setFanTempControl(state);
-      } 
-      else if (switchType == "chargeLed") {
-        setChargeLed(state);
-      }
-      
+      applySwitchByType(switchType.c_str(), state);
+
       // 发送更新后的状态
       sendSwitchStates();
     }
@@ -1717,6 +1738,422 @@ const char index_html[] PROGMEM = R"rawliteral(
       sendSwitchStates();
     }
     
+    // =====================================================================
+    // ===== REST /api/* 端点（契约: docs/api.md v1.0） =====
+    // 任务安全：ESPAsyncWebServer handler 运行在 LwIP/tcpip 任务，而
+    // setTypeXOutput() 触碰 LVGL（12 处 lv_obj_*）与 NVS 句柄（flash.cpp），
+    // 必须在 Arduino 主循环任务执行——REST 写请求因此不直接调 setSwitch，
+    // 而是入命令队列，由 web_server_run()（主循环任务）消费执行。
+    // 堆安全：本设备有 49KB 页面堆拷贝 OOM 重启前科（commit c3e8165），
+    // REST 响应一律 static JsonDocument（首次分配后复用，无逐请求抖动）+
+    // 静态缓冲，走 (uint8_t*, len) send 重载，勿用 String 重载。
+    // =====================================================================
+
+    #define API_CONTRACT_VERSION "1.0"
+    #define API_DOC_URL "https://github.com/yujianhui21/ChargingStation3.0/blob/main/docs/api.md"
+
+    // ===== REST 命令队列（LwIP 任务入队 → Arduino 主循环任务消费） =====
+    struct WebCommand {
+      char type[16];  // 6 键之一，或 "reboot" / "reset"
+      bool state;
+    };
+    static QueueHandle_t s_cmdQueue = nullptr;
+
+    // 入队（HTTP handler / LwIP 任务调用）；队列满返回 false
+    static bool apiEnqueueCommand(const char *type, bool state)
+    {
+      if (!s_cmdQueue) return false;
+      WebCommand cmd;
+      strncpy(cmd.type, type, sizeof(cmd.type) - 1);
+      cmd.type[sizeof(cmd.type) - 1] = '\0';
+      cmd.state = state;
+      return xQueueSend(s_cmdQueue, &cmd, 0) == pdTRUE;
+    }
+
+    // 消费并执行（web_server_run() / Arduino 主循环任务调用）
+    static void webServerDrainCommands()
+    {
+      if (!s_cmdQueue) return;
+      WebCommand cmd;
+      while (xQueueReceive(s_cmdQueue, &cmd, 0) == pdTRUE)
+      {
+        if (strcmp(cmd.type, "reboot") == 0)
+        {
+          Serial.println(F("[REST] 执行重启（300ms 响应 flush 后 ESP.restart）"));
+          delay(300);
+          ESP.restart();
+        }
+        else if (strcmp(cmd.type, "reset") == 0)
+        {
+          // 先落盘 pending 标志再重启：启动时（main.cpp setup）擦除全部 NVS 并自动配网
+          save_factory_reset_pending(true);
+          Serial.println(F("[REST] 执行出厂重置（下次启动擦除全部 NVS，自动进入配网门户）"));
+          delay(300);
+          ESP.restart();
+        }
+        else
+        {
+          // 6 路开关：主循环任务上下文 → LVGL / NVS 安全
+          applySwitchByType(cmd.type, cmd.state);
+        }
+      }
+    }
+
+    // ===== Per 源 IP 限流（契约：写 ≤5/s，读 ≤10/s） =====
+    // 所有 HTTP handler 同处 LwIP 任务 → 单线程访问，无需加锁
+    #define API_RATE_WRITE_PER_S 5
+    #define API_RATE_READ_PER_S 10
+    #define API_RATE_SLOTS 8
+    struct ApiRateSlot {
+      uint32_t ip;
+      uint32_t windowStart;
+      uint8_t writeCount;
+      uint8_t readCount;
+    };
+    static ApiRateSlot s_rateSlots[API_RATE_SLOTS];
+
+    static bool apiRateLimitOk(AsyncWebServerRequest *req, bool isWrite)
+    {
+      IPAddress ip = req->client()->remoteIP();
+      uint32_t ipKey = (uint32_t)ip[0] | ((uint32_t)ip[1] << 8) |
+                       ((uint32_t)ip[2] << 16) | ((uint32_t)ip[3] << 24);
+      uint32_t now = millis();
+      int idx = -1;
+      for (int i = 0; i < API_RATE_SLOTS; i++)
+      {
+        if (s_rateSlots[i].ip == ipKey) { idx = i; break; }
+      }
+      if (idx < 0)
+      {
+        // 无该 IP 槽位：复用空闲槽；全满则复用窗口最旧的
+        for (int i = 0; i < API_RATE_SLOTS; i++)
+        {
+          if (s_rateSlots[i].ip == 0) { idx = i; break; }
+        }
+        if (idx < 0)
+        {
+          idx = 0;
+          for (int i = 1; i < API_RATE_SLOTS; i++)
+          {
+            if (s_rateSlots[i].windowStart < s_rateSlots[idx].windowStart) idx = i;
+          }
+        }
+        s_rateSlots[idx].ip = ipKey;
+      }
+      if (now - s_rateSlots[idx].windowStart >= 1000)
+      {
+        s_rateSlots[idx].windowStart = now;
+        s_rateSlots[idx].writeCount = 0;
+        s_rateSlots[idx].readCount = 0;
+      }
+      if (isWrite)
+      {
+        s_rateSlots[idx].writeCount++;
+        return s_rateSlots[idx].writeCount <= API_RATE_WRITE_PER_S;
+      }
+      s_rateSlots[idx].readCount++;
+      return s_rateSlots[idx].readCount <= API_RATE_READ_PER_S;
+    }
+
+    // ===== 请求日志（契约：每条 REST 请求一行串口日志；写操作另记 type+state） =====
+    static void apiLogRequest(AsyncWebServerRequest *req)
+    {
+      Serial.printf("[REST] %s %s (来自 %s)\n",
+                    (req->method() == HTTP_GET) ? "GET" : "POST",
+                    req->url().c_str(),
+                    req->client()->remoteIP().toString().c_str());
+    }
+
+    // ===== 统一错误信封（契约：{"error":{code,message,param,doc}}） =====
+    static void apiSendError(AsyncWebServerRequest *req, int httpCode,
+                             const char *code, const char *message, const char *param)
+    {
+      static JsonDocument doc;
+      static char buf[384];
+      doc.clear();
+      JsonObject err = doc["error"].to<JsonObject>();
+      err["code"] = code;
+      err["message"] = message;
+      if (param) err["param"] = param;
+      err["doc"] = API_DOC_URL;
+      size_t len = serializeJson(doc, buf, sizeof(buf));
+      if (httpCode == 429)
+      {
+        // 429 需带 Retry-After 头：addHeader 属于响应对象（request 无此方法），
+        // AsyncBasicResponse 构造时会拷贝 content，静态 buf 可安全复用
+        AsyncBasicResponse *resp = new AsyncBasicResponse(httpCode, "application/json", buf);
+        resp->addHeader("Retry-After", "1");
+        req->send(resp);  // 框架在响应发送完成后负责释放 resp
+      }
+      else
+      {
+        req->send(httpCode, "application/json", (const uint8_t *)buf, len);
+      }
+    }
+
+    // ===== GET /api/status —— 开关状态 + 功率/温度超集（插件 30s 轮询） =====
+    static void apiHandleStatus(AsyncWebServerRequest *req)
+    {
+      apiLogRequest(req);
+      if (!apiRateLimitOk(req, false))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "read rate limit exceeded (10/s); retry after 1s", nullptr);
+      }
+      static JsonDocument doc;
+      static char buf[512];
+      doc.clear();
+      buildSwitchesJson(doc["switches"].to<JsonObject>());
+      doc["powerW"] = ina219_get_power();         // 与 WS mainPower.power 同源（瓦特）
+      doc["temperatureC"] = adc_get_temperature(); // 与 WS systemTemp 同源（摄氏度）
+      doc["ready"] = sensors_ready;               // true 前 powerW/temperatureC 为种子值
+      JsonObject mainPower = doc["mainPower"].to<JsonObject>();
+      mainPower["voltage"] = ina219_get_voltage();
+      mainPower["current"] = ina219_get_current();
+      mainPower["power"] = ina219_get_power();
+      // 与 WS 帧同构的 group 编号反转：group1=INA3221 ch3, group2=ch2, group3=ch1
+      const char *groupKeys[3] = {"group1", "group2", "group3"};
+      for (int i = 0; i < 3; i++)
+      {
+        int ch = 4 - (i + 1);
+        JsonObject g = doc[groupKeys[i]].to<JsonObject>();
+        g["voltage"] = ina3221_get_voltage(ch);
+        g["current"] = ina3221_get_current(ch);
+        g["power"] = ina3221_get_power(ch);
+      }
+      doc["usbA4"]["voltage"] = adc_get_voltage0();
+      doc["usbA5"]["voltage"] = adc_get_voltage1();
+      doc["systemTemp"] = adc_get_temperature();
+      size_t len = serializeJson(doc, buf, sizeof(buf));
+      req->send(200, "application/json", (const uint8_t *)buf, len);
+    }
+
+    // ===== GET /api/info —— 设备身份（name/model/fw/mac/ports） =====
+    static void apiHandleInfo(AsyncWebServerRequest *req)
+    {
+      apiLogRequest(req);
+      if (!apiRateLimitOk(req, false))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "read rate limit exceeded (10/s); retry after 1s", nullptr);
+      }
+      static JsonDocument doc;
+      static char buf[640];
+      doc.clear();
+      doc["name"] = "多协议桌面充电站3.0";
+      doc["model"] = "CS-3.0";
+      doc["deviceType"] = "充电站";
+      doc["fw"] = FIRMWARE_VERSION;
+      doc["contract"] = API_CONTRACT_VERSION;
+      doc["mac"] = WiFi.macAddress();
+      JsonObject ports = doc["ports"].to<JsonObject>();
+      ports["typeC32"]["name"] = "USB-C 3.2 (20W) 输出";
+      ports["typeC1"]["name"] = "USB-C 1 输出";
+      JsonObject usbA = ports["usbA"].to<JsonObject>();
+      usbA["name"] = "USB-A 5V 输出";
+      JsonArray usbA_sensors = usbA["sensors"].to<JsonArray>();
+      usbA_sensors.add("usbA4");
+      usbA_sensors.add("usbA5");
+      ports["fan"]["name"] = "散热风扇";
+      ports["fanTemp"]["name"] = "风扇温控";
+      ports["chargeLed"]["name"] = "充电指示灯";
+      doc["powerW"] = ina219_get_power();
+      doc["temperatureC"] = adc_get_temperature();
+      size_t len = serializeJson(doc, buf, sizeof(buf));
+      req->send(200, "application/json", (const uint8_t *)buf, len);
+    }
+
+    // ===== POST /api/switch —— 单路开关写（JSON 或 form） =====
+    // JSON body 累积：框架仅对非 form body（如 application/json）触发 per-route
+    // onBody；form body 由框架自动解析为 params（handler 内 getParam 取用）。
+    // 单飞保护：两个 JSON POST 交错到达（罕见）时后者丢弃，防串扰。
+    #define API_JSON_BODY_MAX 256
+    static AsyncWebServerRequest *s_jsonOwner = nullptr;
+    static char s_jsonBody[API_JSON_BODY_MAX];
+    static size_t s_jsonBodyLen = 0;
+
+    static void apiSwitchOnBody(AsyncWebServerRequest *req, uint8_t *data, size_t len,
+                                size_t index, size_t total)
+    {
+      (void)total;
+      if (index == 0)
+      {
+        s_jsonOwner = req;  // 首块：（重新）认领本请求为累积目标
+        s_jsonBodyLen = 0;
+      }
+      else if (s_jsonOwner != req)
+      {
+        return;  // 交错请求：丢弃（onRequest 对空 body 返回 400）
+      }
+      if (s_jsonBodyLen + len >= sizeof(s_jsonBody))
+      {
+        return;  // 溢出：丢弃（onRequest 对不完整 body 返回 400）
+      }
+      memcpy(s_jsonBody + s_jsonBodyLen, data, len);
+      s_jsonBodyLen += len;
+      s_jsonBody[s_jsonBodyLen] = '\0';
+    }
+
+    static void apiHandleSwitch(AsyncWebServerRequest *req)
+    {
+      apiLogRequest(req);
+
+      // 1) 限流前置（设备保护：所有写请求都计数）
+      if (!apiRateLimitOk(req, true))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "write rate limit exceeded (5/s); retry after 1s", nullptr);
+      }
+
+      // 2) 参数解析（仅 body 参数有效，query string 参数按契约边车条款视为缺失）
+      const char *type = nullptr;
+      bool state = false;
+      bool haveType = false;
+      bool haveState = false;
+      bool isJson = req->header("Content-Type").startsWith("application/json");
+      if (isJson)
+      {
+        JsonDocument doc;
+        DeserializationError e = deserializeJson(doc, s_jsonBody);
+        s_jsonOwner = nullptr;  // 无论成败释放累积槽
+        s_jsonBodyLen = 0;
+        if (e)
+        {
+          return apiSendError(req, 400, "missing_param",
+                              "malformed JSON body (expected {\"type\":\"<key>\",\"state\":<bool>})", nullptr);
+        }
+        if (!doc["type"].isNull())
+        {
+          String typeStr = doc["type"].as<String>();  // 堆 String，生命周期至函数结束
+          type = typeStr.c_str();
+          haveType = true;
+        }
+        if (!doc["state"].isNull())
+        {
+          haveState = true;
+          state = doc["state"].as<bool>();  // 垃圾值 → false（安全方向：关）
+        }
+      }
+      else
+      {
+        const AsyncWebParameter *p = req->getParam("type", true, false);
+        if (p) { type = p->value().c_str(); haveType = true; }
+        p = req->getParam("state", true, false);
+        if (p)
+        {
+          haveState = true;
+          // 契约：true/"1" → 开；false/"0"/其余 → 关（安全方向）
+          state = (p->value() == "1" || p->value() == "true");
+        }
+      }
+
+      // 3) 参数 + 白名单校验（REST 契约严于 WS：未知 type 报 400 而非静默忽略）
+      if (!haveType)
+      {
+        return apiSendError(req, 400, "missing_param", "missing param: type", "type");
+      }
+      if (!haveState)
+      {
+        return apiSendError(req, 400, "missing_param", "missing param: state", "state");
+      }
+      const SwitchBinding *binding = findSwitchBinding(type);
+      if (!binding)
+      {
+        String t = String(type).substring(0, 16);  // 截断过长 type，防错误消息溢出缓冲
+        return apiSendError(req, 400, "invalid_type",
+                            ("unknown switch type '" + t +
+                             "'; valid: typeC32,typeC1,usbA,fan,fanTemp,chargeLed").c_str(),
+                            "type");
+      }
+
+      // 4) 入队（主循环任务执行 GPIO/LVGL/NVS/WS 副作用）+ 200 响应体为最新开关状态
+      Serial.printf("[REST] 写开关: %s = %s\n", type, state ? "on" : "off");
+      if (!apiEnqueueCommand(type, state))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "command queue full; retry after 1s", nullptr);
+      }
+      static JsonDocument docResp;
+      static char buf[256];
+      docResp.clear();
+      buildSwitchesJson(docResp["switches"].to<JsonObject>());
+      docResp["switches"][binding->key] = state;  // 200 体反映请求值，客户端无需二次读回
+      size_t len = serializeJson(docResp, buf, sizeof(buf));
+      req->send(200, "application/json", (const uint8_t *)buf, len);
+    }
+
+    // ===== POST /api/reboot —— 重启（响应须完整到达后才重启） =====
+    static void apiHandleReboot(AsyncWebServerRequest *req)
+    {
+      apiLogRequest(req);
+      if (!apiRateLimitOk(req, true))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "write rate limit exceeded (5/s); retry after 1s", nullptr);
+      }
+      if (!apiEnqueueCommand("reboot", false))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "command queue full; retry after 1s", nullptr);
+      }
+      // 消费在主循环于响应发出后进行，300ms flush 延迟保证本 200 完整到达
+      static const char resp[] = "{\"ok\":true,\"rebooting\":true}";
+      req->send(200, "application/json", (const uint8_t *)resp, sizeof(resp) - 1);
+    }
+
+    // ===== POST /api/reset —— 出厂重置（破坏性：擦全部 NVS，自动进配网） =====
+    static void apiHandleReset(AsyncWebServerRequest *req)
+    {
+      apiLogRequest(req);
+      if (!apiRateLimitOk(req, true))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "write rate limit exceeded (5/s); retry after 1s", nullptr);
+      }
+      if (!apiEnqueueCommand("reset", false))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "command queue full; retry after 1s", nullptr);
+      }
+      // 生命周期：响应到达 → 主循环落盘 pending 标志 → 重启 → 启动擦除 NVS → 自动配网门户
+      static const char resp[] = "{\"ok\":true,\"resetting\":true}";
+      req->send(200, "application/json", (const uint8_t *)resp, sizeof(resp) - 1);
+    }
+
+    // ===== GET /api —— 路由索引（5 端点 + 方法 + 一句话描述） =====
+    static void apiHandleIndex(AsyncWebServerRequest *req)
+    {
+      apiLogRequest(req);
+      if (!apiRateLimitOk(req, false))
+      {
+        return apiSendError(req, 429, "rate_limited",
+                            "read rate limit exceeded (10/s); retry after 1s", nullptr);
+      }
+      static JsonDocument doc;
+      static char buf[640];
+      doc.clear();
+      doc["api"] = API_CONTRACT_VERSION;
+      doc["docs"] = API_DOC_URL;
+      JsonArray eps = doc["endpoints"].to<JsonArray>();
+      struct Ep { const char *method; const char *path; const char *desc; };
+      const Ep kEps[5] = {
+        {"GET",  "/api/status", "开关状态 + 功率/温度（超集字段）"},
+        {"GET",  "/api/info",   "设备身份（型号/固件版本/端口名）"},
+        {"POST", "/api/switch", "6 路开关写（type+state，JSON 或 form）"},
+        {"POST", "/api/reboot", "重启设备（约 2s，开关状态 NVS 持久化）"},
+        {"POST", "/api/reset",  "恢复出厂（擦全部 NVS，自动进配网）"},
+      };
+      for (int i = 0; i < 5; i++)
+      {
+        JsonObject e = eps.add<JsonObject>();
+        e["method"] = kEps[i].method;
+        e["path"] = kEps[i].path;
+        e["desc"] = kEps[i].desc;
+      }
+      size_t len = serializeJson(doc, buf, sizeof(buf));
+      req->send(200, "application/json", (const uint8_t *)buf, len);
+    }
+
     // ===== WebSocket处理函数 =====
     // 处理WebSocket消息
     void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
@@ -1734,27 +2171,10 @@ const char index_html[] PROGMEM = R"rawliteral(
           if (!doc["action"].isNull() && doc["action"] == "switch") {
             String switchType = doc["type"].as<String>();
             bool switchState = doc["state"].as<bool>();
-            
-            // 根据开关类型执行对应操作
-            if (switchType == "typeC32") {
-              setTypeC32Output(switchState);
-            } 
-            else if (switchType == "typeC1") {
-              setTypeC1Output(switchState);
-            }
-            else if (switchType == "usbA") {
-              setUSBAOutput(switchState);
-            } 
-            else if (switchType == "fan") {
-              setFan(switchState);
-            } 
-            else if (switchType == "fanTemp") {
-              setFanTempControl(switchState);
-            } 
-            else if (switchType == "chargeLed") {
-              setChargeLed(switchState);
-            }
-            
+
+            // 按 6 键分派执行（未知类型静默忽略，保持原语义）
+            applySwitchByType(switchType.c_str(), switchState);
+
             // 发送当前所有开关状态给所有客户端
             sendSwitchStates();
           }
@@ -1815,12 +2235,41 @@ void setupWebSocket() {
 
   // 初始化Web服务器
 void setupWebServer() {
+    // REST 命令队列（LwIP 任务入队 → 主循环 web_server_run 消费）
+    if (!s_cmdQueue)
+    {
+        s_cmdQueue = xQueueCreate(8, sizeof(WebCommand));
+    }
+
     // 路由处理
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
       // 用 (uint8_t*, len) 重载 → AsyncProgmemResponse：直接从 PROGMEM 流式读取页面，
       // 避免把 ~49KB 页面整体拷贝进堆内存 String（AsyncBasicResponse 路径），
       // 减轻堆压力（WebSocket 高频广播已占用大量堆），降低页面打开时内存耗尽重启的风险。
       request->send(200, "text/html; charset=UTF-8", (const uint8_t *)index_html, strlen_P(index_html));
+    });
+
+    // ===== REST /api/*（契约: docs/api.md v1.0） =====
+    // 注意注册顺序：框架 canHandle 做前缀匹配，/api 索引路由必须最后注册
+    server.on("/api/status", HTTP_GET, apiHandleStatus);
+    server.on("/api/info", HTTP_GET, apiHandleInfo);
+    // JSON body 走 onBody 累积；form body 参数由框架自动解析（见 apiHandleSwitch）
+    server.on("/api/switch", HTTP_POST, apiHandleSwitch, nullptr, apiSwitchOnBody);
+    server.on("/api/reboot", HTTP_POST, apiHandleReboot);
+    server.on("/api/reset", HTTP_POST, apiHandleReset);
+    server.on("/api", HTTP_GET, apiHandleIndex);
+
+    // 未知 /api/* → JSON 404 信封（其他路径保持框架默认行为）
+    server.onNotFound([](AsyncWebServerRequest *req) {
+      if (req->url().startsWith("/api"))
+      {
+        apiSendError(req, 404, "not_found",
+                     ("no such API: " + req->url().substring(0, 40)).c_str(), "path");
+      }
+      else
+      {
+        req->send(404);
+      }
     });
 
     server.begin();
@@ -1886,6 +2335,7 @@ void setupWebServer() {
   }
 
   void web_server_run() {
+    webServerDrainCommands();  // REST 命令队列（本函数运行于 Arduino 主循环任务 → LVGL/NVS 安全）
     ws.cleanupClients(); // 清理已断开的客户端
   
     // 定时发送新的随机数据

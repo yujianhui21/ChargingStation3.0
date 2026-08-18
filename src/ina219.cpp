@@ -1,4 +1,5 @@
 #include <ina219.h>
+#include <variables.h>
 
 Adafruit_INA219 ina219;
 
@@ -33,6 +34,7 @@ void ina219_task(lv_timer_t *timer)
     voltage_219 = ina219.getBusVoltage_V();
     current_219 = ina219.getCurrent_mA() / 1000 * 2;
     power_219 = ina219.getPower_mW() / 1000;
+    sensors_ready = true; // 首次采样完成：/api/status 的 ready 转 true（此前 powerW/temperatureC 为种子值）
 
     // 电压：2位整数，2位小数
     int voltage_full = round(voltage_219 * 100);

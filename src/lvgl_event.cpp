@@ -29,8 +29,8 @@ if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_C
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBC1POFF( e );
       USBC1_OFF();
-      setSwitch("typeC31", false);
-      save_USBC_setting();     
+      setSwitch("typeC1", false);
+      save_USBC_setting();
 }
 }
 

@@ -3,6 +3,10 @@
 
 #include <Arduino.h>
 #include <lvgl.h>
+
+// 固件版本（docs/api.md v1.0 契约：/api/info 与 UDP 发现响应的唯一版本来源，勿硬编码他处）。
+// 放在 variables.h 而非 main.h：web_server.cpp 刻意不 include main.h（HTTP 枚举冲突）。
+#define FIRMWARE_VERSION "3.0.0"
 //ADVANCED SETTING//
 extern float voltage0_adc;
 extern float voltage1_adc;
@@ -33,5 +37,7 @@ struct config_type
 };
 extern config_type wifisetting;
 extern bool wificonfig_flag;
+// 传感器首次采样完成标志：true 前 /api/status 的 powerW/temperatureC 为种子值（契约 ready 字段）
+extern bool sensors_ready;
 
 #endif

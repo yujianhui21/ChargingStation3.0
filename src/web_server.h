@@ -23,6 +23,8 @@ void setUSBAOutput(bool enabled);
 void setFan(bool enabled);
 void setFanTempControl(bool enabled);
 void setChargeLed(bool enabled);
+// 构建 6 键开关状态对象（WS 广播与 REST 响应共享的单一来源）
+void buildSwitchesJson(JsonObject switches);
 void sendSwitchStates(AsyncWebSocketClient *client = nullptr);
 void sendConfig(AsyncWebSocketClient *client = nullptr);
 void toggleSwitch(const String& switchType);

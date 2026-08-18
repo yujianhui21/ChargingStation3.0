@@ -1,4 +1,4 @@
-#include <discovery.h>
+#include <main.h>
 #include <WiFi.h>
 
 static WiFiUDP udpDiscovery;  // 独立于 NTP 的 UDP 实例
@@ -43,11 +43,14 @@ void discovery_handle()
             continue;
         }
 
-        // 收到任意广播即回复设备信息
+        // 收到任意广播即回复设备信息（fw/api/docs 为 api.md v1.0 契约附加字段，旧插件忽略）
         String ip = WiFi.localIP().toString();
         String mac = WiFi.macAddress();
         String json = "{\"type\":\"ChargingStation\",\"name\":\"多协议桌面充电站3.0\",\"ip\":\"" + ip
-                    + "\",\"mac\":\"" + mac + "\"}";
+                    + "\",\"mac\":\"" + mac
+                    + "\",\"fw\":\"" + String(FIRMWARE_VERSION)
+                    + "\",\"api\":\"http://" + ip + "/api\""
+                    + ",\"docs\":\"https://github.com/yujianhui21/ChargingStation3.0/blob/main/docs/api.md\"}";
 
         udpDiscovery.beginPacket(udpDiscovery.remoteIP(), udpDiscovery.remotePort());
         udpDiscovery.print(json);

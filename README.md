@@ -123,7 +123,7 @@ ChargingStation3.0/
 │   ├── wifi_service.cpp/h    # WiFi 连接 + WiFiManager 配网门户
 │   ├── main_service.cpp/h    # NTP 时间同步 + 天气刷新 (LVGL timer)
 │   ├── weather.cpp/h         # 和风天气 API 客户端 (JSON + gzip)
-│   ├── web_server.cpp/h      # AsyncWebServer + WebSocket + 嵌入式仪表盘
+│   ├── web_server.cpp/h      # AsyncWebServer + WebSocket + REST /api/* + 嵌入式仪表盘
 │   ├── mdns_service.cpp/h    # mDNS 服务 (局域网域名访问)
 │   ├── discovery.cpp/h       # UDP 广播发现 (设备自动发现)
 │   ├── ota_service.cpp/h     # 断点续传 OTA 固件升级 (自定义 TCP 协议, 端口 3232, 升级时屏幕显示进度)
@@ -211,7 +211,36 @@ void loop()
 {"time":"01:23","mainPower":{"voltage":12.0,"current":1.5,"power":18.0},"group1":{...},...}
 ```
 
-### 2. mDNS 局域网域名
+### 2. REST API (`/api/*`)
+
+供第三方工具编程接入（如 DevDiscovery 插件）。**契约单一事实源：[`docs/api.md`](docs/api.md)**（字段语义、错误信封、限流、兼容策略）。
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/api/status` | GET | 开关状态 + 功率/温度（超集字段；`ready:false` 时数值为种子值） |
+| `/api/info` | GET | 设备身份（name/model/fw/mac/ports） |
+| `/api/switch` | POST | 6 路开关写（`type`+`state`，JSON 或 form 均可） |
+| `/api/reboot` | POST | 重启设备（响应先完整到达，约 2s 后重启） |
+| `/api/reset` | POST | 恢复出厂（擦全部 NVS，自动进配网门户，**破坏性**） |
+| `/api` | GET | 路由索引 |
+
+```bash
+IP=192.168.1.100
+curl -s http://$IP/api/status
+curl -s http://$IP/api/info
+curl -s -X POST -d 'type=fan&state=1' http://$IP/api/switch
+curl -s -X POST -H 'Content-Type: application/json' -d '{"type":"fan","state":false}' http://$IP/api/switch
+curl -s -X POST http://$IP/api/reboot
+curl -s -X POST http://$IP/api/reset   # 破坏性：全部设置丢失，设备自动进入配网
+```
+
+注意：
+
+- **无鉴权**（可信局域网设计决策）：写端点直接驱动最高 240W 物理输出，勿将设备暴露到不可信网络（见 `docs/api.md` 风险声明）。
+- 限流：写端点 ≤5 次/s、读端点 ≤10 次/s（per 源 IP），超限返回 `429`。
+- 配网门户期间端口 80 被 WiFiManager 占用，`/api/*` 离线。
+
+### 3. mDNS 局域网域名
 
 设备通过 mDNS 广播主机名，无需知道 IP 即可访问：
 
@@ -221,7 +250,7 @@ http://charging-station.local
 
 支持系统：macOS (Bonjour 内置)、Linux (Avahi)、Windows 10+ (需安装 Bonjour 或使用 `ping charging-station.local`)
 
-### 3. UDP 广播发现
+### 4. UDP 广播发现
 
 设备在 UDP 端口 **9999** 上监听，收到任意数据包即回复设备信息。
 
@@ -251,10 +280,10 @@ sock.close()
 **回复格式：**
 
 ```json
-{"name":"多协议桌面充电站3.0","ip":"192.168.1.100","mac":"AA:BB:CC:DD:EE:FF"}
+{"type":"ChargingStation","name":"多协议桌面充电站3.0","ip":"192.168.1.100","mac":"AA:BB:CC:DD:EE:FF","fw":"3.0.0","api":"http://192.168.1.100/api","docs":"https://github.com/yujianhui21/ChargingStation3.0/blob/main/docs/api.md"}
 ```
 
-### 4. OTA 无线固件升级（断点续传）
+### 5. OTA 无线固件升级（断点续传）
 
 OTA 使用项目自定义的断点续传协议（`src/ota_service.cpp`，TCP 端口 3232）。
 WiFi 信号不稳定导致传输中断时，已写入的进度会保存到 NVS，重连后自动从断点

@@ -24,4 +24,8 @@ void save_wifi_config();
 void load_wifi_config();
 void delete_wifi_config();
 
+// 出厂重置 pending 标志（/api/reset 写入，启动阶段 factory_reset_check 消费）
+void save_factory_reset_pending(bool pending);
+bool factory_reset_check();
+
 #endif

@@ -26,3 +26,4 @@ float SyncTime = 1;
 String NTPServer = "pool.ntp.org";
 config_type wifisetting ={{""},{""}};
 bool wificonfig_flag = false;
+bool sensors_ready = false;
