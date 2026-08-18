@@ -6,3 +6,7 @@
 /.pio/build
 /dist
 /UI/backup
+
+# Python
+__pycache__/
+*.pyc
