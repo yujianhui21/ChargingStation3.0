@@ -15,7 +15,7 @@
 > `actions()` 里的 `disabled_hint`）。
 
 - **contract**: `1.0`（`/api/info` 与发现响应均携带；仅破坏性变更时 bump）
-- **Last-verified firmware rev**: `146f6e5`（2026-08-18；**仅当线契约变更时** bump）
+- **Last-verified firmware rev**: `8bbbdc7`（2026-09-09；**仅当线契约变更时** bump）
 - **协议**: HTTP/1.1，端口 80，与既有 Web 页面同源。
 - **鉴权**: 可信局域网内**无鉴权**（2026-08-18 明确决策，见"风险声明"）。
 
