@@ -77,7 +77,8 @@ curl -s -X POST http://<ip>/api/reset
   "group2": {"voltage":0.0,"current":0.0,"power":0.0},
   "group3": {"voltage":0.0,"current":0.0,"power":0.0},
   "usbA4": {"voltage":5.0}, "usbA5": {"voltage":5.0},
-  "systemTemp": 41.2
+  "systemTemp": 41.2,
+  "rssi": -55
 }
 ```
 
@@ -86,6 +87,7 @@ curl -s -X POST http://<ip>/api/reset
 - `powerW`：主输入功率，**瓦特（W）**，`float`。= WS `mainPower.power` 同源（**不是毫瓦**）。
 - `temperatureC`：系统温度，**摄氏度（°C）**，`float`。= WS `systemTemp` 同源。
 - `ready`：传感器首次采样后为 `true`。**启动早期 `powerW:0` / `temperatureC:25.0` 是种子值而非实测**，客户端在 `ready:false` 时应显示 `--`。
+- `rssi`：WiFi 信号强度，**dBm**（负整数，如 `-55`，越接近 0 越强），`int`。仅设备已连接 WiFi 时存在，未连接时**省略**（客户端缺失应显示 `--`）。与 WS 传感器帧同源。
 - 其余字段与 WS 传感器帧同构（group 编号反转映射见附录现状注记）。勿用 `total_power`/`temperature` 类扁平幽灵键。
 - 值语义：传感器值为设备侧 100/200ms 定时器缓存，本端点直接读缓存（无新增 I2C 事务）。
 
@@ -104,12 +106,14 @@ curl -s -X POST http://<ip>/api/reset
     "fanTemp":{"name":"风扇温控"},
     "chargeLed":{"name":"充电指示灯"}
   },
-  "powerW":11.6,"temperatureC":41.2
+  "powerW":11.6,"temperatureC":41.2,
+  "rssi":-55
 }
 ```
 
 - **必填**：`name/model/deviceType/fw/mac/contract`——客户端可对其做断言（尤其 `fw`，取自固件 `FIRMWARE_VERSION` 宏，**不得硬编码**）。
-- **可选**：`ports/powerW/temperatureC`（插件对缺失字段显示 `--`）。
+- **可选**：`ports/powerW/temperatureC/rssi`（插件对缺失字段显示 `--`）。
+- `rssi`：WiFi 信号强度，dBm（负整数）；仅 WiFi 已连接时存在（语义同 /api/status）。
 - `usbA` 开关 ↔ `usbA4/usbA5` 传感器 ↔ 物理口的对应关系由 `ports` 声明，消除三套命名歧义。
 
 ## 端点 3：`POST /api/switch`
@@ -188,6 +192,7 @@ Per 源 IP：写端点（`/api/switch|reboot|reset`）≤ **5 次/s**，读端�
 
 ## 变更日志
 
+- **1.0**（2026-09-09）：`/api/status` 与 `/api/info` 新增 `rssi`（WiFi 信号强度，dBm 负整数，仅已连接 WiFi 时存在，缺失显示 `--`），WS 传感器帧相应携带 `rssi`；Web 仪表盘顶栏实时显示信号强度（按 -60/-75dBm 分档着色）。只增不改，`contract` 保持 `1.0`。
 - **1.0**（2026-08-18）：/autoplan 审查修订版。新增：`/api/status` 超集 + `ready`、`/api/info` `ports`/`contract`、发现响应 `api/docs/fw`、`GET /api` 索引、JSON 404、统一错误信封、限流（5/10 次/s）、`/api/switch` 双格式（JSON/form）与 200+状态语义、`/api/reboot` 200+JSON（弃 302）、`/api/reset` pending 标志 + 自动配网恢复路径、风险声明（无鉴权决策 + CSRF 攻击面）。
 - （pre-1.0）2026-08-03 初稿：插件对接契约，5 端点，202 读回语义，安全注记为"建议"式——已被本修订版取代。
 

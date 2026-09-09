@@ -392,6 +392,16 @@ const char index_html[] PROGMEM = R"rawliteral(
           background-color: rgba(255,255,255,0.15);
         }
 
+        /* WiFi 信号强度 (RSSI) 显示 */
+        .wifi-rssi {
+          font-size: 0.9rem;
+          color: white;
+          background-color: rgba(255,255,255,0.1);
+          padding: 5px 12px;
+          border-radius: 6px;
+          display: inline-block;
+        }
+
         /* 配置按钮 */
         .config-button {
           background: none;
@@ -510,6 +520,7 @@ const char index_html[] PROGMEM = R"rawliteral(
           <button id="configButton" class="config-button" title="配置">
             <i class="fas fa-cog"></i>
           </button>
+          <div id="wifiRssi" class="wifi-rssi" title="WiFi 信号强度 (RSSI)">--</div>
           <div id="currentTime" class="time-display">00:00:00</div>
         </div>
       </div>
@@ -1176,6 +1187,15 @@ const char index_html[] PROGMEM = R"rawliteral(
             tempChart.data.labels.shift();
             tempChart.data.labels.push(data.time);
             tempChart.chart.update();
+          }
+          
+          // 处理WiFi信号强度 (RSSI, dBm；仅在设备已连接WiFi时随帧携带)
+          if (data["rssi"] !== undefined) {
+            const rssiEl = document.getElementById('wifiRssi');
+            const level = data["rssi"] >= -60 ? "强" : (data["rssi"] >= -75 ? "中等" : "弱");
+            rssiEl.textContent = data["rssi"] + " dBm";
+            rssiEl.style.color = data["rssi"] >= -60 ? "#8bc34a" : (data["rssi"] >= -75 ? "#ffc107" : "#ff5722");
+            rssiEl.title = "WiFi 信号强度 (RSSI): " + data["rssi"] + " dBm (" + level + ")";
           }
         }
     
@@ -1901,7 +1921,7 @@ const char index_html[] PROGMEM = R"rawliteral(
                             "read rate limit exceeded (10/s); retry after 1s", nullptr);
       }
       static JsonDocument doc;
-      static char buf[512];
+      static char buf[576];  // 含 rssi 后留余量，防溢出（溢出时 serializeJson 返回 0 → 空响应）
       doc.clear();
       buildSwitchesJson(doc["switches"].to<JsonObject>());
       doc["powerW"] = ina219_get_power();         // 与 WS mainPower.power 同源（瓦特）
@@ -1924,6 +1944,11 @@ const char index_html[] PROGMEM = R"rawliteral(
       doc["usbA4"]["voltage"] = adc_get_voltage0();
       doc["usbA5"]["voltage"] = adc_get_voltage1();
       doc["systemTemp"] = adc_get_temperature();
+      // WiFi 信号强度 (RSSI, dBm 负值)：仅已连接 WiFi 时存在（与 WS 传感器帧同构）
+      if (WiFi.status() == WL_CONNECTED)
+      {
+        doc["rssi"] = WiFi.RSSI();
+      }
       size_t len = serializeJson(doc, buf, sizeof(buf));
       req->send(200, "application/json", (const uint8_t *)buf, len);
     }
@@ -1938,7 +1963,7 @@ const char index_html[] PROGMEM = R"rawliteral(
                             "read rate limit exceeded (10/s); retry after 1s", nullptr);
       }
       static JsonDocument doc;
-      static char buf[640];
+      static char buf[768];  // 含 rssi 与中文 UTF-8 字段，留余量防溢出（溢出时 serializeJson 返回 0 → 空响应）
       doc.clear();
       doc["name"] = "多协议桌面充电站3.0";
       doc["model"] = "CS-3.0";
@@ -1959,6 +1984,11 @@ const char index_html[] PROGMEM = R"rawliteral(
       ports["chargeLed"]["name"] = "充电指示灯";
       doc["powerW"] = ina219_get_power();
       doc["temperatureC"] = adc_get_temperature();
+      // WiFi 信号强度 (RSSI, dBm 负值)：仅已连接 WiFi 时存在（新增可选字段，契约"只增不改"）
+      if (WiFi.status() == WL_CONNECTED)
+      {
+        doc["rssi"] = WiFi.RSSI();
+      }
       size_t len = serializeJson(doc, buf, sizeof(buf));
       req->send(200, "application/json", (const uint8_t *)buf, len);
     }
@@ -2326,6 +2356,11 @@ void setupWebServer() {
       
       // 添加系统温度数据
       doc["systemTemp"] = adc_get_temperature();
+      // WiFi 信号强度 (RSSI, dBm 负值)：仅已连接 WiFi 时携带（与 /api/status 同构）
+      if (WiFi.status() == WL_CONNECTED)
+      {
+        doc["rssi"] = WiFi.RSSI();
+      }
   
       // 序列化并发送JSON数据
       String jsonString;
