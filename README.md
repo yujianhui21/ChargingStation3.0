@@ -13,12 +13,12 @@ License — CERN-OHL-P v2
 
 | 项目 | 参数 |
 |---|---|
-| MCU | ESP32-S3 (ESP32-S3-DevKitC-1) |
+| MCU | ESP32-S3（模组：ESP32-S3-WROOM-1U-N16R8，16MB Flash + 8MB PSRAM） |
 | 框架 | Arduino (PlatformIO) |
 | 显示屏 | 240×240 TFT (TFT_eSPI 驱动) |
 | GUI | LVGL 8.3.11 + SquareLine Studio 1.5.1 |
-| 分区表 | partitions/ota_8MB.csv (双 OTA 分区, 各 ~4MB, 支持断点续传 OTA) |
-| Flash | 8MB |
+| 分区表 | partitions/ota_8MB.csv (双 OTA 分区：app0@0x10000 / app1@0x400000，各 ~4MB，支持断点续传 OTA) |
+| Flash | 16MB（模组）；固件按 8MB 分区表构建。8MB octal PSRAM 当前构建**未启用**（如需启用：`platformio.ini` 增加 `board_build.arduino.memory_type = "esp32s3_default_octal"`） |
 
 ## GPIO 引脚定义
 
@@ -51,29 +51,37 @@ License — CERN-OHL-P v2
 
 ### 编译 & 烧录
 
-> 注意：`platformio.ini` 默认 `upload_protocol = esptool`，即
-> `pio run --target upload` 走 **USB 串口烧录**。
 > 无线 OTA 使用断点续传脚本，见下方「OTA 无线固件升级（断点续传）」。
+> 以下命令在 Windows PowerShell 中**可直接复制运行**（在项目根目录下执行）。
+> esptool 省略 `--port` 时**自动检测串口**；机器上有多个串口设备时自动检测可能选错，
+> 此时在命令里加 `--port COMx`（端口号见 Windows 设备管理器 → 端口(COM 和 LPT)）。
 
-```bash
+```powershell
 # 编译固件
 pio run
 
-# USB 串口烧录（升级已烧录过完整镜像的设备，只更新 app 分区 0x10000）
-esptool.py --chip esp32s3 --port <COM端口> --baud 921600 write_flash 0x10000 .pio/build/esp32-s3-devkitc-1/firmware.bin
+# 烧录（推荐）：PlatformIO 自动检测串口，无需任何参数
+# 注意：只写 app0 分区 (0x10000)，双 OTA 分区注意见下方
+pio run -t upload
 
-# 无线 OTA 升级（断点续传，WiFi 不稳定也能完整传完）
-python scripts/espota_resume.py -i <设备IP地址> -f .pio/build/esp32-s3-devkitc-1/firmware.bin
+# esptool 升级（设备已烧录过完整镜像；写双 app 分区，<地址> <文件> 必须成对）
+python C:\Users\yjh\.platformio\packages\tool-esptoolpy\esptool.py --chip esp32s3 --baud 1152000 write_flash 0x10000 .pio\build\esp32-s3-devkitc-1\firmware.bin 0x400000 .pio\build\esp32-s3-devkitc-1\firmware.bin
 
-# USB 首次烧录（全新设备，烧完整镜像到 0x0）
-esptool.py --chip esp32s3 --port <COM端口> --baud 921600 write_flash 0x0 dist/ChargingStation3.0-factory.bin
+# esptool 首次烧录（全新设备 / 工厂合并镜像写到 0x0，需先执行下方 export_bins 生成）
+python C:\Users\yjh\.platformio\packages\tool-esptoolpy\esptool.py --chip esp32s3 --baud 1152000 write_flash 0x0 dist\ChargingStation3.0-factory.bin
 
 # 串口监视 (115200 baud)
 pio device monitor
 ```
 
-`esptool.py` 位于 `C:\Users\<用户名>\.platformio\packages\tool-esptoolpy\esptool.py`，
-或直接在 PlatformIO 环境中使用 `python -m esptool`（需先 `pip install esptool`）。
+- 命令中的 `yjh` 是当前机器用户名，其他机器请替换；也可以 `pip install esptool`
+  后用 `esptool` 命令替代整段 `python C:\Users\...` 路径。
+- `pio run -t upload` 内部走的就是这个 esptool（上传波特率 1152000，见 `platformio.ini`）。
+
+**⚠️ 双 OTA 分区注意：** 本设备使用双 OTA 分区表（app0@0x10000、app1@0x400000）。
+经历过 OTA 升级的设备可能正运行在 **app1** 上——此时只往 app0（0x10000）写固件**不生效**
+（`pio run -t upload` 就属于这种情况）。升级已 OTA 过的设备请用上面的**双 app 分区**命令
+（同一个固件写两次）；首次烧录新设备则用 `dist\ChargingStation3.0-factory.bin` 合并镜像。
 
 ### 生成 BIN 固件文件
 
@@ -88,10 +96,10 @@ pio run --target export_bins
 | `dist/ChargingStation3.0-ota.bin` | 仅应用固件 (firmware.bin) | OTA 升级、网页刷写 |
 | `dist/ChargingStation3.0-factory.bin` | 合并完整镜像 (bootloader + partitions + boot_app0 + firmware) | USB 首次烧录、工厂批量烧录 |
 
-**使用合并镜像烧录（乐鑫 Flash Download Tool / esptool.py）：**
+**使用合并镜像烧录（乐鑫 Flash Download Tool / esptool，与上方命令同款可直接跑）：**
 
 ```powershell
-esptool.py --chip esp32s3 --port COM3 --baud 921600 write_flash 0x0 dist/ChargingStation3.0-factory.bin
+python C:\Users\yjh\.platformio\packages\tool-esptoolpy\esptool.py --chip esp32s3 --baud 1152000 write_flash 0x0 dist\ChargingStation3.0-factory.bin
 ```
 
 `scripts/export_bins.py` 通过 `platformio.ini` 中的 `extra_scripts` 注册为自定义 target，固件有改动时 `export_bins` 会自动先重新编译再导出，无需手动复制。
@@ -121,7 +129,7 @@ ChargingStation3.0/
 │   ├── variables.cpp/h       # 全局状态变量
 │   ├── rgbled.cpp/h          # NeoPixel RGB LED (3颗, 功率→色相呼吸)
 │   ├── wifi_service.cpp/h    # WiFi 连接 + WiFiManager 配网门户
-│   ├── main_service.cpp/h    # NTP 时间同步 + 天气刷新 (LVGL timer)
+│   ├── main_service.cpp/h    # NTP 时间同步 + 天气刷新 + NetWorker 网络工作任务（阻塞网络操作移出主循环）
 │   ├── weather.cpp/h         # 和风天气 API 客户端 (JSON + gzip)
 │   ├── web_server.cpp/h      # AsyncWebServer + WebSocket + REST /api/* + 嵌入式仪表盘
 │   ├── mdns_service.cpp/h    # mDNS 服务 (局域网域名访问)
@@ -176,14 +184,27 @@ LVGL 输入设备 (key.cpp) → LVGL 组导航 → 事件处理器 (lvgl_event.c
 void loop()
 {
     display_task();       // LVGL GUI 渲染
-    web_server_run();     // WebSocket 传感器广播 (100ms 间隔)
-    time_server_update(); // NTP 时间同步
-    wificonfig();         // WiFi 重配置处理
+    web_server_run();     // WebSocket 传感器广播 (100ms 间隔) + REST 命令队列消费
+    time_server_update(); // 消费 NetWorker 结果并刷新时间/天气 UI（本身不再做阻塞网络调用）
+    wificonfig();         // WiFi 配网门户处理
     mdns_service_update();   // mDNS 周期维护
     discovery_handle();      // UDP 广播发现请求处理
     ota_handle();            // 断点续传 OTA 升级处理
 }
 ```
+
+### 网络工作任务 (NetWorker)
+
+阻塞式网络操作全部运行在独立的 FreeRTOS 任务 `NetWorker` 中
+（`src/main_service.cpp`，setup 里由 `network_worker_start()` 创建）：
+
+- **NTP 时间同步**：DNS 解析 + UDP 等待（时间未设置时每 5s 节流重试一次，替代旧的"每圈 forceUpdate"）
+- **天气 HTTPS 抓取**：DNS/TLS/GET/读响应（弱网下可能数秒~数十秒）
+- **60s 断线重连**：`WiFi.begin` + 等待（原主循环里的阻塞等待）
+
+任务内只做纯网络 I/O、不碰 LVGL（LVGL 非线程安全）；结果通过单向
+`volatile` 标志交回主循环，由 `time_server_update()` 统一刷新 UI。
+网络再差，屏幕/Web 界面也不会被卡住。
 
 ---
 
@@ -291,7 +312,7 @@ WiFi 信号不稳定导致传输中断时，已写入的进度会保存到 NVS�
 
 ```bash
 # 编译并无线上传（断点续传，连接断开会自动重连继续）
-python scripts/espota_resume.py -i 192.168.1.247 -f .pio/build/esp32-s3-devkitc-1/firmware.bin
+python scripts/espota_resume.py -i <设备IP地址> -f .pio/build/esp32-s3-devkitc-1/firmware.bin
 
 # 串口监控升级进度
 pio device monitor
@@ -316,12 +337,28 @@ pio device monitor
 
 ## WiFi 配网
 
-首次启动或 WiFi 连接失败时，设备进入 AP 模式：
+配网门户（AP 热点 `ChargingStation`，IP `192.168.4.1`）**不会在连接失败时自动进入**，
+触发方式只有两种：
+
+1. **出厂重置后**：`POST /api/reset`（或网页"恢复出厂"）→ 设备擦除全部 NVS，
+   重启后自动进入配网门户；
+2. **手动触发**：设备未连接时，进入 设置 → WiFi 页面，点「启动无线配网」。
+
+进入门户后：
 
 1. 手机/电脑连接 WiFi 热点 `ChargingStation`
 2. 浏览器访问 `192.168.4.1`
 3. 选择目标 WiFi 并输入密码
 4. 可配置：城市代码、和风天气 API Key、NTP 服务器、时区、同步间隔
+
+注意事项：
+
+- **ESP32-S3 只支持 2.4GHz**：5GHz-only 网络或"双频合一/智能信道"可能搜不到/连不上，
+  建议单独建一个 2.4GHz-only、WPA2 的 SSID；
+- 门户网络列表会**隐藏 RSSI 低于约 -90dBm 的弱信号网络**（`setMinimumSignalQuality(20)`），
+  列表里没有你的路由器时先移近路由器；
+- 门户 3 分钟无客户端连接自动关闭；保存凭据后若 20s 内未连上会提示"连接失败"，
+  可重新配网或等自动重连（断线后每 60s 由 NetWorker 任务自动重试，见上文）。
 
 ---
 
