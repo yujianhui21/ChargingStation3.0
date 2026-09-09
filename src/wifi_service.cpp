@@ -15,6 +15,13 @@ WiFiManager wm;
 // 配网状态标志：用户在门户保存了 WiFi，等待主循环接管连接
 static bool wifisaved_flag = false;
 
+// 供 NetWorker 任务查询：门户保存凭据后"等待连接"期间，WiFi.begin 由
+// wificonfig() 状态 1 专属管理，worker 让路，避免双发 WiFi.begin
+bool wifiSavedPending()
+{
+    return wifisaved_flag;
+}
+
 // 非阻塞模式下配置门户跨 loop 周期存活，WiFiManagerParameter 必须为全局/静态，
 // 否则门户运行期间参数对象被销毁导致悬空指针崩溃
 static WiFiManagerParameter custom_citycode("CityCode", "CityCode", "101280101", 9);
@@ -188,6 +195,7 @@ void wificonfig()
         else
         {
             delay(10);  // 等待连接
+            lv_task_handler();  // 等待期间保持 UI 刷新（原实现最长 20s 屏幕冻结）
         }
         return;
     }

@@ -92,7 +92,7 @@
    uint32_t beginWait = millis();
    while (millis() - beginWait < 1000) {
      int size = this->_udp->parsePacket();
-     lv_task_handler();
+     delay(10); // 等待 NTP 响应；NTP 已移入 NetWorker 任务，不再调用 LVGL（非线程安全）
      if (size >= NTP_PACKET_SIZE) {
        this->_lastUpdate = millis();
        this->_udp->read(this->_packetBuffer, NTP_PACKET_SIZE);

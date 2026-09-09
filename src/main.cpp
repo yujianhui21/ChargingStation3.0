@@ -27,6 +27,7 @@ void setup()
     wificonnect(); /* Connect to the wifi (带超时；同时初始化WiFi/TCP-IP栈，供后续Web服务使用) */
     time_server_init(NTPServer.c_str(), TimeZone, SyncTime); /* Initialize the time server */
     weather_init(qWeather_Key, CityCode, qWeather_ApiHost); /* Initialize the weather server */
+    network_worker_start(); /* 启动网络工作任务：NTP/天气/断线重连的阻塞网络操作移入独立 FreeRTOS 任务，主循环不再被卡 */
 
     setupWebSocket();  // 初始化WebSocket
     setupWebServer();  // 初始化Web服务器

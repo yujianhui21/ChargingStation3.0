@@ -23,4 +23,7 @@ void wificonfig();
 void wificonnect();
 void wifireset();
 
+// 门户保存凭据后"等待连接"状态是否进行中（NetWorker 任务据此让路）
+bool wifiSavedPending();
+
 #endif
