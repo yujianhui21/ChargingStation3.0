@@ -78,7 +78,8 @@ curl -s -X POST http://<ip>/api/reset
   "group3": {"voltage":0.0,"current":0.0,"power":0.0},
   "usbA4": {"voltage":5.0}, "usbA5": {"voltage":5.0},
   "systemTemp": 41.2,
-  "rssi": -55
+  "rssi": -55,
+  "ntcFault": false
 }
 ```
 
@@ -88,6 +89,7 @@ curl -s -X POST http://<ip>/api/reset
 - `temperatureC`：系统温度，**摄氏度（°C）**，`float`。= WS `systemTemp` 同源。
 - `ready`：传感器首次采样后为 `true`。**启动早期 `powerW:0` / `temperatureC:25.0` 是种子值而非实测**，客户端在 `ready:false` 时应显示 `--`。
 - `rssi`：WiFi 信号强度，**dBm**（负整数，如 `-55`，越接近 0 越强），`int`。仅设备已连接 WiFi 时存在，未连接时**省略**（客户端缺失应显示 `--`）。与 WS 传感器帧同源。
+- `ntcFault`：NTC 温度采样故障标志，`bool`。`true` 时 `temperatureC`/`systemTemp` 不可信（传感器开路/短路等），固件已按安全档处理风扇；客户端应显示温度异常。附加字段，缺失按 `false` 处理。
 - 其余字段与 WS 传感器帧同构（group 编号反转映射见附录现状注记）。勿用 `total_power`/`temperature` 类扁平幽灵键。
 - 值语义：传感器值为设备侧 100/200ms 定时器缓存，本端点直接读缓存（无新增 I2C 事务）。
 
@@ -192,6 +194,7 @@ Per 源 IP：写端点（`/api/switch|reboot|reset`）≤ **5 次/s**，读端�
 
 ## 变更日志
 
+- **1.0**（2026-12-21，fix/audit-defects 分支）：缺陷修复批次。`/api/status` 新增附加字段 `ntcFault`（只增不改，contract 保持 1.0）；`/api/switch` JSON `state` 改为类型安全解析（仅 `true`/`"1"` 开，字符串 `"false"`/`"0"`/其余按关）；空 JSON body 返回 400（不再重放上次请求缓冲）；各端点路径精确匹配（未知 `GET /api/*` 返回 404 而非 200 索引）；REST/WS 开关写入统一经命令队列由主循环执行并向所有 WS 客户端广播；响应体改为逐请求独立所有权；WebSocket 开关/配置写入迁入命令队列（T-002 落地）；OTA 增加 MD5 校验与续传进度分区绑定；恢复出厂擦除后重新初始化 NVS；NTC 故障检测；Web 仪表盘初始化顺序与暗色模式重复绑定修复。
 - **1.0**（2026-09-09）：`/api/status` 与 `/api/info` 新增 `rssi`（WiFi 信号强度，dBm 负整数，仅已连接 WiFi 时存在，缺失显示 `--`），WS 传感器帧相应携带 `rssi`；Web 仪表盘顶栏实时显示信号强度（按 -60/-75dBm 分档着色）。只增不改，`contract` 保持 `1.0`。
 - **1.0**（2026-08-18）：/autoplan 审查修订版。新增：`/api/status` 超集 + `ready`、`/api/info` `ports`/`contract`、发现响应 `api/docs/fw`、`GET /api` 索引、JSON 404、统一错误信封、限流（5/10 次/s）、`/api/switch` 双格式（JSON/form）与 200+状态语义、`/api/reboot` 200+JSON（弃 302）、`/api/reset` pending 标志 + 自动配网恢复路径、风险声明（无鉴权决策 + CSRF 攻击面）。
 - （pre-1.0）2026-08-03 初稿：插件对接契约，5 端点，202 读回语义，安全注记为"建议"式——已被本修订版取代。

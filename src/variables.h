@@ -13,6 +13,7 @@ extern float voltage1_adc;
 extern float temperature_adc;
 extern bool tempcontrol_fan;
 extern bool led_enabled; //全局变量控制所有LED灯的开关状态
+extern bool ntc_fault;   //NTC 温度采样故障标志（电压越界/换算非法）：故障时温控按安全档全速
 //SEETING SCREEN//
 extern uint8_t brightness;
 extern uint8_t rotation;
@@ -39,5 +40,8 @@ extern config_type wifisetting;
 extern bool wificonfig_flag;
 // 传感器首次采样完成标志：true 前 /api/status 的 powerW/temperatureC 为种子值（契约 ready 字段）
 extern bool sensors_ready;
+// 两路传感器各自的首采样标志（ina219 与 adc 都完成且 ina219 健康才置 ready，审查 L4）
+extern bool ina219_sampled;
+extern bool adc_sampled;
 
 #endif

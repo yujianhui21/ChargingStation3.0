@@ -43,23 +43,37 @@ void readVoltages() {
     steinhart = 1.0 / steinhart;
     temperature = temperature_adc * (steinhart - 273.15);
 
+    // NTC 有效性校验：电压越界（NTC 开路→高阻/短路→0V）、除零/对数溢出产生的 inf/NaN、
+    // 物理上不可能的温度都判为故障。故障样本不进入滑动平均（保留最后有效均值），
+    // 并置 ntc_fault 供温控走安全档、/api/status 上报（原实现会得到 -273℃ 并把风扇关掉）
+    bool ntc_valid = (ntc_voltage > 0.15f && ntc_voltage < 3.15f)
+                  && isfinite(r_ntc) && r_ntc > 0.0f
+                  && isfinite(steinhart)
+                  && temperature >= -40.0f && temperature <= 125.0f;
+    ntc_fault = !ntc_valid;
+
 #ifdef ENABLE_DEBUG
     // 调试输出（节流到 2s）：观察 ADC 原始毫伏与实际算出的 NTC 阻值，便于校准 R_DIV
     static uint32_t lastDbgPrint = 0;
     if (millis() - lastDbgPrint >= 2000)
     {
         lastDbgPrint = millis();
-        Serial.printf("[ADC] ntc=%umV r_ntc=%.0fOhm T=%.1fC\n",
-                      analogReadMilliVolts(ADC2_PIN), r_ntc, temperature);
+        Serial.printf("[ADC] ntc=%umV r_ntc=%.0fOhm T=%.1fC%s\n",
+                      analogReadMilliVolts(ADC2_PIN), r_ntc, temperature,
+                      ntc_valid ? "" : " [FAULT]");
     }
 #endif
-    // 更新移动平均滤波器
-    temperature_sum -= temperature_buffer[temperature_index]; // 减去旧值
-    temperature_sum += temperature; // 加上新值
-    temperature_buffer[temperature_index] = temperature; // 存储新值
-    temperature_index = (temperature_index + 1) % TEMPERATURE_SAMPLES; // 更新索引
-    temperature_average = temperature_sum / TEMPERATURE_SAMPLES; // 计算平均值
-    sensors_ready = true; // 首次采样完成（与 ina219_task 双保险置位）
+    // 更新移动平均滤波器（仅纳入有效样本）
+    if (ntc_valid)
+    {
+        temperature_sum -= temperature_buffer[temperature_index]; // 减去旧值
+        temperature_sum += temperature; // 加上新值
+        temperature_buffer[temperature_index] = temperature; // 存储新值
+        temperature_index = (temperature_index + 1) % TEMPERATURE_SAMPLES; // 更新索引
+        temperature_average = temperature_sum / TEMPERATURE_SAMPLES; // 计算平均值
+    }
+    adc_sampled = true; // 首次采样完成（需与 INA219 首采样同时满足才置 ready，审查 L4）
+    sensors_ready = ina219_sampled && adc_sampled;
 }
 
 void adc_task(lv_timer_t *timer)

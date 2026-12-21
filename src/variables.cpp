@@ -5,6 +5,7 @@ float voltage0_adc = 10.85f;
 float voltage1_adc = 10.85f;
 float temperature_adc = 0.1f;
 bool tempcontrol_fan = false; //温控风扇开关
+bool ntc_fault = false;       //NTC 温度采样故障标志（adc.cpp 维护）
 // 全局变量控制所有LED灯的开关状态
 bool led_enabled = false;
 //SEETING SCREEN//
@@ -27,3 +28,5 @@ String NTPServer = "pool.ntp.org";
 config_type wifisetting ={{""},{""}};
 bool wificonfig_flag = false;
 bool sensors_ready = false;
+bool ina219_sampled = false;
+bool adc_sampled = false;

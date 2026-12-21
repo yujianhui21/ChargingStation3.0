@@ -21,6 +21,7 @@
 # 退出码: 0=全部通过; 1=存在失败; 2=设备不可达
 #
 import argparse
+import http.client
 import json
 import sys
 import time
@@ -55,7 +56,7 @@ def http(method, ip, path, body=None, content_type=None, timeout=5):
         raw = e.read().decode("utf-8", "replace")
         hdrs = {k.lower(): v for k, v in e.headers.items()}
         code = e.code
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         raise DeviceOffline("%s %s: %s" % (method, path, e))
     obj = None
     try:
@@ -249,6 +250,55 @@ class Runner:
         self.record("垃圾 state=2 -> 200 且按关处理 (安全方向)", ok,
                     "code=%s body=%s" % (code, raw[:80]))
 
+    def t_json_string_state(self):
+        # 审查 H2 回归：JSON 字符串 state 不得被当成 true（契约：仅 true/"1" 开）
+        time.sleep(WINDOW_RESET)
+        code, obj, raw, _ = http(
+            "POST", self.args.ip, "/api/switch",
+            body=json.dumps({"type": "fanTemp", "state": "false"}).encode(),
+            content_type=JSON_CT)
+        ok = (code == 200 and isinstance(obj, dict)
+              and obj.get("switches", {}).get("fanTemp") is False)
+        self.record('JSON state="false" -> 200 且按关处理', ok,
+                    "code=%s body=%s" % (code, raw[:80]))
+        time.sleep(WRITE_SPACING)
+        code, obj, raw, _ = http(
+            "POST", self.args.ip, "/api/switch",
+            body=json.dumps({"type": "fanTemp", "state": "1"}).encode(),
+            content_type=JSON_CT)
+        ok = (code == 200 and isinstance(obj, dict)
+              and obj.get("switches", {}).get("fanTemp") is True)
+        self.record('JSON state="1" -> 200 且按开处理', ok,
+                    "code=%s body=%s" % (code, raw[:80]))
+
+    def t_empty_json_body(self):
+        # 审查 H3 回归：空 JSON body 不得重放上一次请求的缓冲内容
+        time.sleep(WRITE_SPACING)
+        http("POST", self.args.ip, "/api/switch",
+             body=json.dumps({"type": "fanTemp", "state": True}).encode(),
+             content_type=JSON_CT)
+        time.sleep(WRITE_SPACING)
+        code, obj, raw, _ = http("POST", self.args.ip, "/api/switch",
+                                 body=b"", content_type=JSON_CT)
+        err = obj.get("error", {}) if isinstance(obj, dict) else {}
+        ok = (code == 400 and err.get("code") == "missing_param")
+        self.record("空 JSON body -> 400 (不重放上次命令)", ok,
+                    "code=%s body=%s" % (code, raw[:80]))
+        # 确认 fanTemp 仍为开（空 body 请求未产生副作用）
+        time.sleep(WRITE_SPACING)
+        code, obj, _, _ = http("GET", self.args.ip, "/api/status")
+        ok = ok and (code == 200 and isinstance(obj, dict)
+                     and obj.get("switches", {}).get("fanTemp") is True)
+        self.record("空 body 后状态未被改动", ok)
+
+    def t_path_subpath(self):
+        # 审查 M9 回归：/api 前缀处理器不得吞掉未知子路径
+        code, obj, raw, _ = http("GET", self.args.ip, "/api/status/foo")
+        err = obj.get("error", {}) if isinstance(obj, dict) else {}
+        ok = (code == 404 and err.get("code") == "not_found")
+        self.record("GET /api/status/foo -> 404 (精确匹配)", ok,
+                    "code=%s body=%s" % (code, raw[:80]))
+
     def t_not_found(self):
         code, obj, raw, _ = http("GET", self.args.ip, "/api/xxx")
         err = obj.get("error", {}) if isinstance(obj, dict) else {}
@@ -345,10 +395,14 @@ class Runner:
             return self.record("reboot -> 200 到达；恢复超时", False,
                                "> %ds 未恢复（检查串口/供电）" % self.args.reboot_timeout)
         elapsed = time.time() - start
-        c2, o2, _, _ = http("GET", self.args.ip, "/api/info")
-        ok = (c2 == 200 and isinstance(o2, dict))
-        self.record("reboot: 200 完整到达 -> %.0fs 后恢复 -> /api/info 200" % elapsed, ok,
-                    "" if ok else "/api/info code=%s" % c2)
+        try:
+            c2, o2, _, _ = http("GET", self.args.ip, "/api/info")
+            ok = (c2 == 200 and isinstance(o2, dict))
+            detail = "" if ok else "/api/info code=%s" % c2
+        except DeviceOffline as e:
+            ok = False
+            detail = "/api/info 不可达: %s" % e
+        self.record("reboot: 200 完整到达 -> %.0fs 后恢复 -> /api/info 200" % elapsed, ok, detail)
 
     def t_reset(self):
         if not self.args.with_reset:
@@ -398,7 +452,8 @@ def main():
     for fn in (r.t_status_basic, r.t_status_fields, r.t_info, r.t_index,
                r.t_roundtrip, r.t_json_body,
                r.t_missing_type, r.t_missing_state, r.t_unknown_type,
-               r.t_junk_state, r.t_not_found, r.t_query_string, r.t_bad_json,
+               r.t_junk_state, r.t_json_string_state, r.t_empty_json_body,
+               r.t_not_found, r.t_path_subpath, r.t_query_string, r.t_bad_json,
                r.t_write_burst, r.t_read_burst):
         fn()
     r.restore_switches()

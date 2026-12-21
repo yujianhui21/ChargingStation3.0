@@ -18,6 +18,8 @@
 
 ## T-002 — WS handler 迁入 REST 命令队列
 
+> **状态（2026-12-21，fix/audit-defects 分支）：已落地。** WS 开关与 config 写入均改为入 `s_cmdQueue` 由主循环消费（`web_server.cpp::webServerDrainCommands`），开关应用后统一 `sendSwitchStates()` 广播；config 经 arg JSON 由主循环解析后应用。NTPServer 主机名改用固定缓冲（`main_service.cpp::s_ntpHost`）消除悬垂指针；天气刷新请求改序号计数消除标志竞态。NetWorker 优先级/栈等遗留项见审查报告。
+
 - **What:** 把 `web_server.cpp::handleWebSocketMessage`（:1722-1782）的开关/配置写入从 LwIP 任务上下文迁移到与 REST 相同的命令队列（loop 任务消费）。
 - **Why:** WS 路径今天就在 tcpip 任务里调 `setTypeXOutput()`（LVGL 12 处调用 + 共享 Preferences 句柄 flash.cpp:3）——与 REST 命令队列要防的竞态同款，只是频率低所以"今天能跑"。REST 落地后两套路径行为不一致（REST 安全、WS 不安全）是长期维护陷阱。
 - **Pros:** 全设备写入单线程化（loop 任务独占 LVGL/NVS），彻底消除跨任务竞态类；REST/WS 行为对齐。

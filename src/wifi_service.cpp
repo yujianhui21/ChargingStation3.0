@@ -106,6 +106,22 @@ void Webconfig()
         params_registered = true;
     }
 
+    // 门户表单与当前已加载配置同步（审查 M5）：参数对象以字面默认值构造且只注册一次，
+    // 重启后再进门户表单会显示默认值（城市 101280101、Key/Host 空、NTP pool.ntp.org），
+    // 用户点保存即把真实配置覆盖掉。每次启动门户前用全局配置刷新参数值。
+    custom_citycode.setValue(CityCode.c_str(), 9);
+    custom_qweatherapihost.setValue(qWeather_ApiHost.c_str(), 32);
+    custom_qweatherkey.setValue(qWeather_Key.c_str(), 32);
+    custom_ntpserver.setValue(NTPServer.c_str(), 32);
+    {
+        String tz = String(TimeZone);
+        custom_timezone.setValue(tz.c_str(), 2);
+    }
+    {
+        String st = String(SyncTime, 1);
+        custom_synctime.setValue(st.c_str(), 16);
+    }
+
     // AP + STA 双模式：配网期间若已保存过 WiFi 仍可自动回连
     WiFi.mode(WIFI_AP_STA);
     wm.startConfigPortal("ChargingStation");  // 非阻塞，立即返回
@@ -136,13 +152,22 @@ void saveParamCallback()
         save_wifi_config();
     }
 
-    // 自定义参数
-    CityCode = getParam("CityCode");
-    qWeather_ApiHost = getParam("qWeatherApiHost");
-    qWeather_Key = getParam("qWeatherKey");
-    TimeZone = getParam("TimeZone").toInt();
-    NTPServer = getParam("NTPServer");
-    SyncTime = getParam("SyncTime").toFloat();
+    // 自定义参数（空值保留原值，防止门户默认值覆盖真实配置）
+    {
+        String v;
+        v = getParam("CityCode");
+        if (v.length() > 0) CityCode = v;
+        v = getParam("qWeatherApiHost");
+        if (v.length() > 0) qWeather_ApiHost = v;
+        v = getParam("qWeatherKey");
+        if (v.length() > 0) qWeather_Key = v;
+        v = getParam("TimeZone");
+        if (v.length() > 0) TimeZone = v.toInt();
+        v = getParam("NTPServer");
+        if (v.length() > 0) NTPServer = v;
+        v = getParam("SyncTime");
+        if (v.length() > 0 && v.toFloat() > 0) SyncTime = v.toFloat();
+    }
 
     save_web_config();
     time_server_setting(NTPServer.c_str(), TimeZone, SyncTime);

@@ -160,6 +160,12 @@ void setting_reset()
     int value_int = value_full / 10;
     int value_frac = value_full % 10;
     lv_label_set_text_fmt(ui_TextSyncTimeAdjust, "%d.%d小时", value_int, value_frac);
+    // 同步间隔滑块同步持久化值（原实现只更新文本标签，旋钮停在初始 10=1.0h，
+    // 首次微调会把原设置覆盖掉，审查 M6）
+    int sync_val = value_full;
+    if (sync_val < 1) sync_val = 1;
+    if (sync_val > 120) sync_val = 120;
+    lv_slider_set_value(ui_SyncTimeAdjust, sync_val, LV_ANIM_OFF);
     if(fan_switch == true)
     {
         lv_obj_add_state(ui_FanSwitch, LV_STATE_CHECKED);

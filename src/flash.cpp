@@ -1,5 +1,6 @@
 #include <flash.h>
 #include <nvs_flash.h>
+#include <esp_partition.h>
 
 Preferences flash;
 
@@ -149,6 +150,23 @@ bool factory_reset_check()
     }
     Serial.println(F("[FACTORY] 检测到出厂重置标志，擦除全部 NVS ..."));
     nvs_flash_erase();
+    // 擦除后 NVS 分区处于未初始化态（ESP-IDF 文档：erase 会先 de-init，必须重新
+    // init 才能使用）。缺这一步时本启动周期内所有 Preferences 操作静默失败，
+    // 配网保存的凭据/设置无法落盘，下次重启会再次要求配网（审查 H6）
+    esp_err_t init_err = nvs_flash_init();
+    if (init_err == ESP_ERR_NVS_NO_FREE_PAGES || init_err == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        const esp_partition_t *part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
+        if (part != NULL && esp_partition_erase_range(part, 0, part->size) == ESP_OK)
+        {
+            init_err = nvs_flash_init();
+        }
+    }
+    if (init_err != ESP_OK)
+    {
+        Serial.printf("[FACTORY] NVS 重新初始化失败: %s\n", esp_err_to_name(init_err));
+    }
     Serial.println(F("[FACTORY] NVS 已擦除，所有设置回默认，即将自动进入配网门户"));
     return true;
 }

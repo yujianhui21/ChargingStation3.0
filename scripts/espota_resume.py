@@ -27,6 +27,7 @@ DEFAULT_PORT = 3232
 SOCKET_TIMEOUT = 20        # 单次收发超时 (秒)，超时即判定断线并续传
 RETRY_DELAY = 2.0          # 重连续传间隔 (秒)
 SEND_CHUNK = 8192          # 发送块大小
+MAX_RETRIES = 30           # 重连续传最大次数（设备侧持续故障时避免无限重试）
 
 
 def read_line(sock):
@@ -49,6 +50,9 @@ def upload(host, port, firmware):
     attempt = 0
     while True:
         attempt += 1
+        if attempt > MAX_RETRIES:
+            print("重连续传超过 %d 次，放弃（设备侧持续故障？）" % MAX_RETRIES)
+            return 1
         sock = socket.create_connection((host, port), timeout=SOCKET_TIMEOUT)
         sock.settimeout(SOCKET_TIMEOUT)
         try:
@@ -59,7 +63,12 @@ def upload(host, port, firmware):
                 print("设备响应异常: %s" % line)
                 sock.close()
                 return 1
-            offset = int(line[2:])
+            try:
+                offset = int(line[2:])
+            except ValueError:
+                print("设备响应异常（偏移无法解析）: %s" % line)
+                sock.close()
+                return 1
             print("第 %d 次连接: 从偏移 %d (%d%%) 开始"
                   % (attempt, offset, offset * 100 // size))
 
@@ -79,7 +88,12 @@ def upload(host, port, firmware):
                     while last_ack < sent:
                         ack = read_line(sock)
                         if ack.startswith("A "):
-                            last_ack = int(ack[2:])
+                            try:
+                                last_ack = int(ack[2:])
+                            except ValueError:
+                                print("设备错误（ACK 无法解析）: %s" % ack)
+                                sock.close()
+                                return 1
                         elif ack.startswith("OK"):
                             done = True
                             break

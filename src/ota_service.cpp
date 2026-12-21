@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <mbedtls/md5.h>
 #include <lvgl.h>
 #include "ui/ui.h"
 
@@ -41,6 +42,8 @@ static const uint32_t OTA_UI_HIDE_MS = 15000;     // 会话结束后无新连接
 static const char *OTA_PREF_NS = "ota";
 static const char *OTA_KEY_MD5 = "md5";
 static const char *OTA_KEY_OFF = "off";
+static const char *OTA_KEY_PART = "part";   // 进度绑定的目标分区 label（审查 L2：
+                                            // 切分区/重烧后旧进度可能落到新目标分区上）
 
 static WiFiServer otaServer(OTA_PORT);
 static Preferences otaPrefs;
@@ -79,10 +82,55 @@ static String readLine(WiFiClient &client, uint32_t timeoutMs)
 }
 
 // ===== 保存续传进度到 NVS =====
-static void saveProgress(uint32_t offset, const String &md5)
+static void saveProgress(uint32_t offset, const String &md5, const char *partLabel)
 {
     otaPrefs.putUInt(OTA_KEY_OFF, offset);
     otaPrefs.putString(OTA_KEY_MD5, md5);
+    otaPrefs.putString(OTA_KEY_PART, partLabel);
+}
+
+// ===== 校验写入区域的 MD5 =====
+// 回读整个 [0,size) 区域计算哈希（断点续传场景下 offset 之前的字节在先前连接
+// 会话写入，无法在本会话增量哈希）。MD5 不匹配说明写入内容与请求固件不符，
+// 清除进度让下次上传从头开始（审查 L2：原实现 MD5 仅作续传身份，从不校验内容）。
+static bool otaVerifyMd5(const esp_partition_t *part, uint32_t size, const String &md5hex)
+{
+    mbedtls_md5_context ctx;
+    mbedtls_md5_init(&ctx);
+    if (mbedtls_md5_starts_ret(&ctx) != 0)
+    {
+        mbedtls_md5_free(&ctx);
+        return false;
+    }
+    static uint8_t buf[4096];
+    uint32_t off = 0;
+    while (off < size)
+    {
+        uint32_t n = size - off;
+        if (n > sizeof(buf)) n = sizeof(buf);
+        if (esp_partition_read(part, off, buf, n) != ESP_OK)
+        {
+            mbedtls_md5_free(&ctx);
+            return false;
+        }
+        if (mbedtls_md5_update_ret(&ctx, buf, n) != 0)
+        {
+            mbedtls_md5_free(&ctx);
+            return false;
+        }
+        off += n;
+    }
+    uint8_t digest[16];
+    if (mbedtls_md5_finish_ret(&ctx, digest) != 0)
+    {
+        mbedtls_md5_free(&ctx);
+        return false;
+    }
+    mbedtls_md5_free(&ctx);
+    char hex[33];
+    for (int i = 0; i < 16; i++) sprintf(hex + i * 2, "%02x", digest[i]);
+    hex[32] = '\0';
+    return String(hex).equalsIgnoreCase(md5hex);
 }
 
 // ===== 显示全屏覆盖层（已存在则仅更新标题） =====
@@ -207,16 +255,7 @@ static void handleClient(WiFiClient &client)
     ota_ui_idle_start = 0;
     lv_task_handler();   // 立即渲染，擦除分区期间界面保持显示
 
-    // 2. 决定起始偏移：MD5 相同且已有进度则续传，否则全新开始
-    String storedMd5 = otaPrefs.getString(OTA_KEY_MD5, "");
-    uint32_t storedOff = otaPrefs.getUInt(OTA_KEY_OFF, 0);
-    uint32_t offset = 0;
-    if (storedMd5 == reqMd5 && storedOff > 0 && storedOff < totalSize)
-    {
-        offset = storedOff;  // 续传
-    }
-
-    // 3. 目标分区 = 当前未运行的那个 OTA 分区
+    // 3. 目标分区 = 当前未运行的那个 OTA 分区（先取分区，续传判断要绑定分区 label）
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL)
     {
@@ -225,6 +264,18 @@ static void handleClient(WiFiClient &client)
         ota_ui_idle_start = millis();
         client.println("E no-partition");
         return;
+    }
+
+    // 2. 决定起始偏移：MD5 相同、进度有效且绑定同一目标分区才续传，否则全新开始
+    // （审查 L2：切分区/重烧后旧进度可能对应另一个分区，直接续传会写出错位固件）
+    String storedMd5 = otaPrefs.getString(OTA_KEY_MD5, "");
+    String storedPart = otaPrefs.getString(OTA_KEY_PART, "");
+    uint32_t storedOff = otaPrefs.getUInt(OTA_KEY_OFF, 0);
+    uint32_t offset = 0;
+    if (storedMd5 == reqMd5 && storedOff > 0 && storedOff < totalSize
+        && storedPart == String(target->label))
+    {
+        offset = storedOff;  // 续传
     }
 
     if (offset == 0)
@@ -260,7 +311,7 @@ static void handleClient(WiFiClient &client)
     {
         if (!client.connected())
         {
-            saveProgress(written, reqMd5);
+            saveProgress(written, reqMd5, target->label);
             Serial.printf("[OTA] 连接断开，已保存进度 %u/%u\n", written, totalSize);
             otaUiSetState("连接中断，正在重连");
             ota_ui_idle_start = millis();
@@ -285,7 +336,7 @@ static void handleClient(WiFiClient &client)
             avail = client.available();
             if (avail == 0)
             {
-                saveProgress(written, reqMd5);
+                saveProgress(written, reqMd5, target->label);
                 Serial.printf("[OTA] 接收空闲超时，已保存进度 %u/%u\n", written, totalSize);
                 otaUiSetState("连接中断，正在重连");
                 ota_ui_idle_start = millis();
@@ -316,14 +367,14 @@ static void handleClient(WiFiClient &client)
             otaUiSetState("升级失败");
             ota_ui_idle_start = millis();
             client.println("E write-failed");
-            saveProgress(written, reqMd5);
+            saveProgress(written, reqMd5, target->label);
             return;
         }
 
         written += r;
         if (written - lastNvsSave >= OTA_NVS_SAVE_INTERVAL)
         {
-            saveProgress(written, reqMd5);
+            saveProgress(written, reqMd5, target->label);
             lastNvsSave = written;
         }
         client.printf("A %u\n", written);  // 每块确认
@@ -347,7 +398,19 @@ static void handleClient(WiFiClient &client)
         }
     }
 
-    // 6. 传输完成：切换启动分区并重启
+    // 6. 传输完成：校验写入内容 MD5，再切换启动分区并重启
+    if (!otaVerifyMd5(target, totalSize, reqMd5))
+    {
+        Serial.println(F("[OTA] MD5 校验失败：写入内容与请求固件不符，清除续传进度"));
+        otaUiSetState("升级失败");
+        ota_ui_idle_start = millis();
+        client.println("E md5-mismatch");
+        otaPrefs.remove(OTA_KEY_OFF);
+        otaPrefs.remove(OTA_KEY_MD5);
+        otaPrefs.remove(OTA_KEY_PART);
+        return;
+    }
+
     esp_err_t err = esp_ota_set_boot_partition(target);
     if (err != ESP_OK)
     {
@@ -360,6 +423,7 @@ static void handleClient(WiFiClient &client)
 
     otaPrefs.remove(OTA_KEY_OFF);
     otaPrefs.remove(OTA_KEY_MD5);
+    otaPrefs.remove(OTA_KEY_PART);
     otaUiSetState("升级完成，正在重启");
     client.println("OK");
     Serial.println(F("[OTA] 更新完成，即将重启"));

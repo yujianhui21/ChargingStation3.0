@@ -14,7 +14,10 @@ void ina3221_init()
 {
     Wire.begin(SDA3221_PIN, SCL3221_PIN);
     Wire.setClock(400000);
-    INA.begin();
+    if (!INA.begin())
+    {
+      Serial.println(F("[INA3221] begin 失败（I2C 总线/器件异常）"));
+    }
     INA.setShuntR(0, 0.010);
     INA.setShuntR(1, 0.010);
     INA.setShuntR(2, 0.010);

@@ -7,12 +7,17 @@ float voltage_219;
 float current_219;
 float power_219;
 lv_timer_t* ina219_timer;
+static bool ina219_ok = false;   // I2C begin 结果：失败时不置 ready，避免 API 谎报传感器就绪
 
 void ina219_init()
 {
   Wire1.begin(SDA219_PIN, SCL219_PIN);
   Wire1.setClock(400000);
-  ina219.begin(&Wire1);
+  ina219_ok = ina219.begin(&Wire1);
+  if (!ina219_ok)
+  {
+    Serial.println(F("[INA219] begin 失败（I2C 总线/器件异常），ready 保持 false"));
+  }
   ina219_timer = lv_timer_create(ina219_task, 100, NULL);
 }
 
@@ -33,8 +38,15 @@ void ina219_task(lv_timer_t *timer)
 {
     voltage_219 = ina219.getBusVoltage_V();
     current_219 = ina219.getCurrent_mA() / 1000 * 2;
-    power_219 = ina219.getPower_mW() / 1000;
-    sensors_ready = true; // 首次采样完成：/api/status 的 ready 转 true（此前 powerW/temperatureC 为种子值）
+    // 功率 = 电压 × 电流（自洽）：库的功率寄存器按未修正电流通量计算，与上面 ×2 的
+    // 电流修正不一致（P≈V×I/2），UI/WS/REST 三处读数互相矛盾（审查 M7）。
+    // 分流电阻实际阻值以硬件为准，此处保证三量自洽。
+    power_219 = voltage_219 * current_219;
+    if (ina219_ok)
+    {
+      ina219_sampled = true;   // 首次采样完成（需与 ADC 首采样同时满足才置 ready）
+      sensors_ready = ina219_sampled && adc_sampled;
+    }
 
     // 电压：2位整数，2位小数
     int voltage_full = round(voltage_219 * 100);

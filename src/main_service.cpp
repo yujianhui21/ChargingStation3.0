@@ -8,15 +8,18 @@
 // 与 ESPAsyncWebServer 冲突，见 web_server.cpp 顶部注释）。
 bool wifiSavedPending();
 
+// 定义于 mdns_service.cpp / discovery.cpp / ota_service.cpp：断线重连成功后补启动。
+// 同样只前置声明，避免头文件链引入 WebServer.h 枚举冲突。
+void mdns_service_init();
+void discovery_init();
+void ota_init();
+
 WiFiUDP ntpUDP;
 NTPClient timeClient(ntpUDP);
 Weather weather;
 
 lv_timer_t* NTP_timer = NULL;
 lv_timer_t* NTP_Update_timer = NULL;
-
-// 网页保存天气/时间配置后，请求立即刷新天气（一次性请求，主循环置位）
-bool weather_refresh_flag = false;
 
 // ===================== 网络工作任务 NetWorker =====================
 // NTP 时间同步（DNS 解析 + 1s UDP 等待）与天气 HTTPS 抓取（DNS/TLS/GET/读响应）
@@ -31,13 +34,22 @@ bool weather_refresh_flag = false;
 //
 // 方向性标志（各自仅单侧写、对侧消费，无竞态）：
 //   worker → main : s_wifi_reconnected / s_ntp_updated / s_weather_updated
-//   main → worker : s_weather_requested
+//   main → worker : s_weather_request_seq（序号计数器，worker 比对差值消费；
+//                  原 bool 标志在"worker 读到 true 之后、清零之前 main 再次置位"
+//                  的交错下会丢失请求，计数序号无此窗口）
+//                  写入方：主循环（lvgl_event/WS 经 weather_request_refresh）；
+//                  32 位对齐读写在 ESP32 上原子。
 
 static TaskHandle_t s_netTask = NULL;
 static volatile bool s_wifi_reconnected = false; // worker: 60s 断线重连刚成功
 static volatile bool s_ntp_updated = false;      // worker: NTP 刚成功取到时间
 static volatile bool s_weather_updated = false;  // worker: 天气抓取成功，待主循环刷 UI
-static volatile bool s_weather_requested = false; // 主循环: 请求 worker 抓取一次天气
+static volatile uint32_t s_weather_request_seq = 0; // 主循环/网页: 请求 worker 抓取天气（递增序号）
+static uint32_t s_weather_last_seq = 0;              // worker 私有: 已处理的最新序号
+
+// NTP 服务器名固定缓冲：NTPClient::setPoolServerName 只保存 const char* 指针，
+// 直接传 NTPServer.c_str() 会在 String 重新赋值后悬垂（worker 下次 DNS 用到已释放内存）。
+static char s_ntpHost[64] = "pool.ntp.org";
 
 // NTP 重试节流：时间未设置时，旧实现"每个循环都 forceUpdate"（每轮 DNS 阻塞 + 1s 忙等）。
 // worker 内至少间隔 5s 再试一次，避免弱网下 DNS 风暴。
@@ -80,9 +92,9 @@ static void netWorkerTask(void *pvParameters)
             }
 
             // ---- 天气抓取（阻塞点 2：HTTPS DNS/TLS/GET/读响应，现在只卡 worker） ----
-            if (s_weather_requested)
+            if (s_weather_request_seq != s_weather_last_seq)
             {
-                s_weather_requested = false;
+                s_weather_last_seq = s_weather_request_seq;
                 if (weather_update())
                 {
                     s_weather_updated = true;
@@ -115,7 +127,7 @@ static void netWorkerTask(void *pvParameters)
                     {
                         s_ntp_updated = true;
                     }
-                    s_weather_requested = true;
+                    s_weather_request_seq++;   //请求一次天气刷新（worker 自己消费）
                 }
                 else
                 {
@@ -141,7 +153,8 @@ void network_worker_start()
 
 void time_server_init(const char* poolServerName, long timeOffset, float updateInterval)
 {
-    timeClient.setPoolServerName(poolServerName);    
+    strlcpy(s_ntpHost, poolServerName, sizeof(s_ntpHost));
+    timeClient.setPoolServerName(s_ntpHost);
     timeClient.setTimeOffset(timeOffset * 3600);
     timeClient.setUpdateInterval(updateInterval * 3600000);
     timeClient.begin();
@@ -150,7 +163,8 @@ void time_server_init(const char* poolServerName, long timeOffset, float updateI
 
 void time_server_setting(const char* poolServerName, long timeOffset, float updateInterval)
 {
-    timeClient.setPoolServerName(poolServerName);
+    strlcpy(s_ntpHost, poolServerName, sizeof(s_ntpHost));
+    timeClient.setPoolServerName(s_ntpHost);
     timeClient.setTimeOffset(timeOffset * 3600);
     timeClient.setUpdateInterval(updateInterval * 3600000);
 }
@@ -200,6 +214,11 @@ void time_server_update()
             lv_label_set_text(ui_SSID, WiFi.SSID().c_str());
             lv_label_set_text(ui_IPADDR, WiFi.localIP().toString().c_str());
             lv_img_set_src(ui_ImageWiFi, &ui_img_593743026);
+            // 补启动 setup 阶段因 WiFi 未连接而跳过的网络服务（init 幂等）：
+            // 原实现只在配网门户保存路径补启动，NetWorker 自动重连后 mDNS/UDP 发现/OTA 一直缺失
+            mdns_service_init();
+            discovery_init();
+            ota_init();
         }
 
         // NTP 刚成功取到时间 → 更新时间显示，并请求一次天气抓取
@@ -235,7 +254,7 @@ void time_server_update()
                 lv_label_set_text(ui_Week, "周六");
                 break;
             }
-            s_weather_requested = true;
+            s_weather_request_seq++;   //NTP 成功后请求一次天气刷新（worker 消费）
         }
 
         // 天气抓取完成 → 刷新天气界面
@@ -245,12 +264,8 @@ void time_server_update()
             weather_apply_ui();
         }
 
-        // 网页保存天气/时间配置后，请求立即刷新天气（抓取由 worker 执行，UI 在此更新）
-        if (weather_refresh_flag == true)
-        {
-            weather_refresh_flag = false;
-            s_weather_requested = true;
-        }
+        // （天气刷新请求已改为 s_weather_request_seq 序号机制，由 worker 直接消费，
+        //   此处不再需要 weather_refresh_flag 中转）
     }
     else
     {
@@ -317,11 +332,11 @@ void weather_apply_ui()
     lv_label_set_text(ui_WeatherCHN, weather.getWeatherText().c_str());
 }
 
-// 请求立即刷新天气（网页保存配置 / WiFi 按钮"更新天气时间"），
-// 抓取由 NetWorker 执行，主循环在 time_server_update() 消费。
+// 请求立即刷新天气（网页保存配置 / WiFi 按钮"更新天气时间"）。
+// 递增序号即可：worker 每轮比对序号差值消费，多写方（主循环/WS 任务）无丢失窗口。
 void weather_request_refresh()
 {
-    weather_refresh_flag = true;
+    s_weather_request_seq++;
 }
 
 const lv_img_dsc_t* get_weather_icon(int code)

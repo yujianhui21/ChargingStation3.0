@@ -5,15 +5,11 @@ void ui_event_USBC32Switch( lv_event_t * e) {
 
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBC32PON( e );
-      USBC32_ON();
-      setSwitch("typeC32", true);
-      save_USBC_setting();
+      setSwitch("typeC32", true);   // setter 内部已 ON + 落盘（单一来源，审查 L6 去重）
 }
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBC32POFF( e );
-      USBC32_OFF();
       setSwitch("typeC32", false);
-      save_USBC_setting();
 }
 }
 
@@ -22,15 +18,11 @@ void ui_event_USBC1Switch( lv_event_t * e) {
 
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBC1PON( e );
-      USBC1_ON();
       setSwitch("typeC1", true);
-      save_USBC_setting();
 }
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBC1POFF( e );
-      USBC1_OFF();
       setSwitch("typeC1", false);
-      save_USBC_setting();
 }
 }
 
@@ -39,15 +31,11 @@ void ui_event_USBASwitch( lv_event_t * e) {
 
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBA45ON( e );
-      USBA_ON();
       setSwitch("usbA", true);
-      save_USBA_setting();
 }
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       USBA45OFF( e );
-      USBA_OFF();
       setSwitch("usbA", false);
-      save_USBA_setting();
 }
 }
 
@@ -93,12 +81,10 @@ void ui_event_FanSwitch( lv_event_t * e) {
 
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       FanSwitchON( e );
-      FAN_ON();
       setSwitch("fan", true);
 }
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       FanSwitchOFF( e );
-      FAN_OFF();
       setSwitch("fan", false);
 }
 }
@@ -109,8 +95,9 @@ void ui_event_RotationPlus(lv_event_t * e)
 
     if(event_code == LV_EVENT_RELEASED) {
         RotationPlus(e);
-        // 增加旋转角度，范围0-4循环
-        rotation = (rotation + 1) % 5;
+        // 增加旋转角度，范围0-3循环（TFT_eSPI/LVGL 仅支持 4 个方向，
+        // 原 %5 的第 5 态与 0° 相同并被持久化，每轮多一次无变化步进，审查 L3）
+        rotation = (rotation + 1) % 4;
         display_set_rotation(rotation);
     }
 }
@@ -121,8 +108,8 @@ void ui_event_RotationMinus(lv_event_t * e)
 
     if(event_code == LV_EVENT_RELEASED) {
         RotationMinus(e);
-        // 减少旋转角度，范围0-4循环
-        rotation = (rotation == 0) ? 4 : (rotation - 1);
+        // 减少旋转角度，范围0-3循环
+        rotation = (rotation == 0) ? 3 : (rotation - 1);
         display_set_rotation(rotation);
     }
 }
@@ -180,12 +167,10 @@ void ui_event_ThermometerControl( lv_event_t * e) {
 
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       TempControlON( e );
-      tempcontrol_fan = true;
       setSwitch("fanTemp", true);
 }
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       TempControlOFF( e );
-      tempcontrol_fan = false;
       setSwitch("fanTemp", false);
 }
 }
@@ -195,12 +180,10 @@ void ui_event_LEDControl( lv_event_t * e) {
 
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       LEDControlON( e );
-      led_enabled = true;
       setSwitch("chargeLed", true);
 }
 if ( event_code == LV_EVENT_VALUE_CHANGED &&  !lv_obj_has_state(target,LV_STATE_CHECKED)  ) {
       LEDControlOFF( e );
-      led_enabled = false;
       setSwitch("chargeLed", false);
 }
 }

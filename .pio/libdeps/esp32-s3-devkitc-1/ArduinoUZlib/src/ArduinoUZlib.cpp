@@ -2,16 +2,21 @@
 #define OUT_CHUNK_SIZE 1
 ArduinoUZlib::ArduinoUZlib(){}
 
-void exit_error(const char *what)
+// 错误返回码（不再 exit()：固件中 exit 等价于异常终止/重启）
+#define UZ_ERR_TOO_SMALL  (-1)
+#define UZ_ERR_MEMORY    (-2)
+#define UZ_ERR_HEADER    (-3)
+#define UZ_ERR_DECOMPRESS (-4)
+
+static void exit_error(const char *what)
 {
     printf("ERROR: %s\n", what);
-    exit(1);
 }
 
 
 // https://github.com/pfalcon/uzlib/blob/master/examples/tgunzip/tgunzip.c
 int32_t ArduinoUZlib::decompress(uint8_t *in_buf, uint32_t in_size, uint8_t *&dest, uint32_t &out_size) {
-	if (in_size < 4) exit_error("file too small");
+	if (in_size < 4) { exit_error("file too small"); return UZ_ERR_TOO_SMALL; }
 	unsigned int len,dlen, outlen;
 	unsigned char *source =(unsigned char*)in_buf;
 	
@@ -23,9 +28,9 @@ int32_t ArduinoUZlib::decompress(uint8_t *in_buf, uint32_t in_size, uint8_t *&de
     dlen = 256*dlen + source[len - 4];
 
     outlen = dlen;
-	dlen++;
+    dlen++;
 	dest = (unsigned char *)malloc(dlen);
-    if (dest == NULL) exit_error("memory");
+    if (dest == NULL) { exit_error("memory"); return UZ_ERR_MEMORY; }
 
   	struct uzlib_uncomp d;
 	//    uzlib_uncompress_init(&d, malloc(32768), 32768);
@@ -34,10 +39,12 @@ int32_t ArduinoUZlib::decompress(uint8_t *in_buf, uint32_t in_size, uint8_t *&de
     d.source_limit = source + len - 4;
     d.source_read_cb = NULL;
 
-    res = uzlib_gzip_parse_header(&d);
+	res = uzlib_gzip_parse_header(&d);
     if (res != TINF_OK) {
         printf("Error parsing header: %d\n", res);
-        exit(1);
+        free(dest);
+        dest = nullptr;
+        return UZ_ERR_HEADER;
     }
 
     d.dest_start = d.dest = dest;
@@ -54,7 +61,9 @@ int32_t ArduinoUZlib::decompress(uint8_t *in_buf, uint32_t in_size, uint8_t *&de
 
     if (res != TINF_DONE) {
         printf("Error during decompression: %d\n", res);
-        exit(-res);
+        free(dest);
+        dest = nullptr;
+        return UZ_ERR_DECOMPRESS;
     }
 
     printf("decompressed %lu bytes\n", d.dest - dest);

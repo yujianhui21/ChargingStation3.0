@@ -11,6 +11,24 @@ static const unsigned long debounce_delay = 200;  // 200ms防抖延时
 static void keypad_read(lv_indev_drv_t* drv, lv_indev_data_t* data)
 {
     static uint32_t last_key = 0;
+
+    // 三键统一消抖（审查 L5）：原始状态连续稳定 ≥20ms 才上报 PRESSED。
+    // 原实现 LEFT/RIGHT 无消抖（仅 ENTER 的 slider 切换有 200ms 门限），
+    // 机械抖动跨 30ms LVGL 读周期时一次按压可产生多个 PRESSED/RELEASED 沿，
+    // 导致焦点跳两次/开关翻转两次/切屏双发。
+    static uint8_t raw_state = 0;        // bit0=LEFT bit1=ENTER bit2=RIGHT
+    static uint32_t raw_change_time = 0; // 最近一次原始状态变化时刻
+    uint8_t raw = 0;
+    if (!digitalRead(SWITCH_LEFT))  raw |= 1;
+    if (!digitalRead(SWITCH_ENTER)) raw |= 2;
+    if (!digitalRead(SWITCH_RIGHT)) raw |= 4;
+    uint32_t now_ms = millis();
+    if (raw != raw_state)
+    {
+        raw_state = raw;
+        raw_change_time = now_ms;
+    }
+    bool stable = (now_ms - raw_change_time) >= 20;
     
     // 获取当前聚焦的对象
     lv_obj_t* focused_obj = NULL;
@@ -22,7 +40,7 @@ static void keypad_read(lv_indev_drv_t* drv, lv_indev_data_t* data)
     bool is_slider = focused_obj ? lv_obj_check_type(focused_obj, &lv_slider_class) : false;
     
     // 检测各按键状态
-    if(!digitalRead(SWITCH_LEFT)) {  
+    if((!digitalRead(SWITCH_LEFT)) && stable) {  
         data->state = LV_INDEV_STATE_PRESSED;
         // 只有当slider被选中时才使用LEFT/RIGHT调整值
         if(is_slider && slider_selected) {
@@ -33,7 +51,7 @@ static void keypad_read(lv_indev_drv_t* drv, lv_indev_data_t* data)
             last_key = LV_KEY_PREV;
         }
     }
-    else if(!digitalRead(SWITCH_RIGHT)) {
+    else if((!digitalRead(SWITCH_RIGHT)) && stable) {  
         data->state = LV_INDEV_STATE_PRESSED;
         // 只有当slider被选中时才使用LEFT/RIGHT调整值
         if(is_slider && slider_selected) {
@@ -44,7 +62,7 @@ static void keypad_read(lv_indev_drv_t* drv, lv_indev_data_t* data)
             last_key = LV_KEY_NEXT;
         }
     }
-    else if(!digitalRead(SWITCH_ENTER)) {  // 确认键按下
+    else if((!digitalRead(SWITCH_ENTER)) && stable) {  // 确认键按下
         data->state = LV_INDEV_STATE_PRESSED;
         data->key = LV_KEY_ENTER;
         last_key = LV_KEY_ENTER;
