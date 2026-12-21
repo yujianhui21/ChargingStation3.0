@@ -21,7 +21,7 @@
 # 退出码: 0=全部通过; 1=存在失败; 2=设备不可达
 #
 import argparse
-import http.client
+import http.client as http_client
 import json
 import sys
 import time
@@ -56,7 +56,7 @@ def http(method, ip, path, body=None, content_type=None, timeout=5):
         raw = e.read().decode("utf-8", "replace")
         hdrs = {k.lower(): v for k, v in e.headers.items()}
         code = e.code
-    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+    except (urllib.error.URLError, OSError, http_client.HTTPException) as e:
         raise DeviceOffline("%s %s: %s" % (method, path, e))
     obj = None
     try:

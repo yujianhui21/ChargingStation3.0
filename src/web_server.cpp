@@ -2147,8 +2147,13 @@ const char index_html[] PROGMEM = R"rawliteral(
         }
         if (!doc["type"].isNull())
         {
-          String typeStr = doc["type"].as<String>();  // 堆 String，生命周期至函数结束
-          type = typeStr.c_str();
+          // 注意：typeStr 若声明在 if 块内，块结束时即销毁，type 将悬垂
+          // （真机验收暴露：type 恒为空串 → 400 invalid_type）。用栈缓冲保生命周期
+          char typeBuf[16];
+          String typeStr = doc["type"].as<String>();
+          strncpy(typeBuf, typeStr.c_str(), sizeof(typeBuf) - 1);
+          typeBuf[sizeof(typeBuf) - 1] = '\0';
+          type = typeBuf;
           haveType = true;
         }
         if (!doc["state"].isNull())
