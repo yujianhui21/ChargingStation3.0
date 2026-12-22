@@ -182,9 +182,16 @@ def handle_rest(method, url, headers, body, ip_key):
 
     if method == "GET" and path == "/api/status":
         return 200, {"switches": switches_json(), "powerW": 0.0, "temperatureC": 25.0,
-                     "ready": True, "ntcFault": STATE.ntc_fault, "wifiProvisioned": True}
+                     "ready": True, "ntcFault": STATE.ntc_fault, "wifiProvisioned": True,
+                     "mainPower": {"voltage": 0.0, "current": 0.0, "power": 0.0},
+                     "group1": {"voltage": 0.0, "current": 0.0, "power": 0.0},
+                     "group2": {"voltage": 0.0, "current": 0.0, "power": 0.0},
+                     "group3": {"voltage": 0.0, "current": 0.0, "power": 0.0},
+                     "usbA4": {"voltage": 0.0}, "usbA5": {"voltage": 0.0},
+                     "systemTemp": 25.0, "rssi": -50}
     if method == "GET" and path == "/api/info":
         return 200, {"name": "多协议桌面充电站3.0", "model": "CS-3.0",
+                     "deviceType": "充电站",
                      "fw": FIRMWARE_VERSION, "contract": "1.0", "mac": "AA:BB:CC:DD:EE:FF",
                      "ports": {k: {"name": k} for k in SWITCH_KEYS}}
     if method == "GET" and path == "/api":

@@ -55,14 +55,28 @@ bool Weather::updateWeather()
         inbuff = (uint8_t *)malloc(WEATHER_MAX_BYTES + 1);
         if (inbuff != nullptr)
         {
-            while (in_size < WEATHER_MAX_BYTES && stream->available() > 0 && stream->connected())
+            unsigned long lastData = millis();
+            while (in_size < WEATHER_MAX_BYTES
+                   && (stream->available() > 0 || stream->connected())
+                   && millis() - lastData < 3000)
             {
-                size_t n = stream->readBytes(inbuff + in_size, WEATHER_MAX_BYTES - in_size);
+                size_t avail = stream->available();
+                if (avail == 0)
+                {
+                    delay(10);
+                    continue;
+                }
+                if (avail > WEATHER_MAX_BYTES - in_size) avail = WEATHER_MAX_BYTES - in_size;
+                size_t n = stream->readBytes(inbuff + in_size, avail);
                 if (n == 0) break;
                 in_size += n;
+                lastData = millis();
             }
         }
     }
+    // 明文 JSON 走以 '\0' 结尾的解析重载，必须在释放前补齐终止符
+    // （gzip 分支使用带长度的 deserializeJson，不受影响）
+    if (inbuff != nullptr) inbuff[in_size] = '\0';
     http.end();   //读完之后再结束连接
 
     bool ok = false;

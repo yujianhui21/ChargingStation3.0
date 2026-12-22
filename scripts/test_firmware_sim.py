@@ -433,6 +433,25 @@ def test_wifi_ui_recovery_model():
     check("在线分支周期性确认后 HTTP 服务恢复", ui.web_started is True)
 
 
+def test_source_invariants():
+    """针对真机回归的源码不变量（防止再次落入相同作用域/终止符/闪烁坑）。"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "src", "web_server.cpp"), encoding="utf-8") as f:
+        web = f.read()
+    handler = web[web.find("static void apiHandleSwitch("):]
+    pos_buf = handler.find("char typeBuf[16]")
+    pos_json = handler.find("if (isJson)")
+    check("typeBuf 声明在 handler 作用域（位于 if (isJson) 之前）",
+          0 <= pos_buf < pos_json, "typeBuf=%d isJson=%d" % (pos_buf, pos_json))
+    with open(os.path.join(root, "src", "weather.cpp"), encoding="utf-8") as f:
+        weather = f.read()
+    check("天气响应缓冲读取后补 NUL 终止符", "inbuff[in_size] = '\\0';" in weather)
+    with open(os.path.join(root, "src", "main_service.cpp"), encoding="utf-8") as f:
+        main_service = f.read()
+    check("离线时钟定时器不覆盖 WiFi TIME（防 00:00:00 闪烁）",
+          "update_time_ui_from_client(WiFi.status() == WL_CONNECTED)" in main_service)
+
+
 def main():
     ports, _ = sim.start_servers()
     http_port, ws_port, ota_port = ports["http"], ports["ws"], ports["ota"]
@@ -443,6 +462,7 @@ def main():
         test_ota(ota_port)
         test_unit_logic()
         test_wifi_ui_recovery_model()
+        test_source_invariants()
     finally:
         pass
     print("-" * 50)

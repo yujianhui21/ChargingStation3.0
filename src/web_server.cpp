@@ -1454,6 +1454,8 @@ const char index_html[] PROGMEM = R"rawliteral(
             syncTime: syncTime
           };
           websocket.send(JSON.stringify(data));
+          // 已提交：清除编辑态，允许设备回传的规范化配置（以及重连回显）刷新输入框
+          configDirty = false;
           showConfigStatus('已保存，正在同步时间/天气…');
         }
 
@@ -1479,17 +1481,17 @@ const char index_html[] PROGMEM = R"rawliteral(
           // WebSocket初始化
           initWebSocket();
 
-          // 初始化主题（只调用一次）+ 黑暗模式按钮（只绑定一次：
-          // 原实现绑定两次，一次点击 toggle 两次互相抵消，审查 L1）
-          initTheme();
+          // 黑暗模式按钮只绑定一次（原实现绑定两次，一次点击 toggle 两次互相抵消，审查 L1）
           document.getElementById('darkModeToggle').addEventListener('click', toggleDarkMode);
 
-          // 图表初始化（可选增强，失败不影响控件）
+          // 先创建图表，再应用保存的暗色主题：updateChartsTheme 需要 chart 已存在，
+          // 否则 localStorage=dark 时刷新页面图表仍用默认浅色网格（复核 L1）
           try {
             initCharts();
           } catch (e) {
             console.error('图表初始化失败（Chart.js 未加载？）:', e);
           }
+          initTheme();   // 只调用一次；图表创建后按保存主题着色（图表失败时仍有空值守卫）
         });
       </script>
     </body>
@@ -2022,8 +2024,9 @@ const char index_html[] PROGMEM = R"rawliteral(
       }
       // NTC 采样故障标志（附加字段，契约只增不改）：true 时温度读数不可信
       doc["ntcFault"] = ntc_fault;
-      // 项目自身 NVS 是否存有 WiFi 配置（诊断用附加字段）：false 表示仅可能依赖
-      // ESP32 驱动凭据，进一次配网门户（wm.resetSettings）或清驱动后会丢失自动回连
+      // 项目自身的 WiFi 配置（启动时从 NVS 加载或门户保存后的 RAM 值）是否非空。
+      // 诊断用附加字段：false 表示仅可能依赖 ESP32 驱动凭据，进一次配网门户
+      //（wm.resetSettings）或清驱动后会丢失自动回连
       doc["wifiProvisioned"] = strlen(wifisetting.sta_ssid) > 0;
       String jsonString;
       serializeJson(doc, jsonString);
@@ -2125,6 +2128,8 @@ const char index_html[] PROGMEM = R"rawliteral(
 
       // 2) 参数解析（仅 body 参数有效，query string 参数按契约边车条款视为缺失）
       const char *type = nullptr;
+      char typeBuf[16] = {0};   // 必须在 handler 作用域：type 指针会一直用到 findSwitchBinding(),
+                                // 若在下面的 if 块内声明，块结束即悬垂（真机曾表现为 type 恒空串）
       bool state = false;
       bool haveType = false;
       bool haveState = false;
@@ -2150,9 +2155,6 @@ const char index_html[] PROGMEM = R"rawliteral(
         }
         if (!doc["type"].isNull())
         {
-          // 注意：typeStr 若声明在 if 块内，块结束时即销毁，type 将悬垂
-          // （真机验收暴露：type 恒为空串 → 400 invalid_type）。用栈缓冲保生命周期
-          char typeBuf[16];
           String typeStr = doc["type"].as<String>();
           strncpy(typeBuf, typeStr.c_str(), sizeof(typeBuf) - 1);
           typeBuf[sizeof(typeBuf) - 1] = '\0';
@@ -2301,7 +2303,9 @@ const char index_html[] PROGMEM = R"rawliteral(
     // 处理WebSocket消息
     void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
       AwsFrameInfo *info = (AwsFrameInfo*)arg;
-      if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) {
+      // len>0：空文本帧不再写 data[len]=0（库对 datalen==0 不恢复该字节，可能破坏
+      // 同缓冲下一帧首字节）；空帧直接忽略
+      if (info->final && info->index == 0 && info->len == len && len > 0 && info->opcode == WS_TEXT) {
         // 确保数据以null结尾
         data[len] = 0;
         

@@ -81,12 +81,13 @@ static String readLine(WiFiClient &client, uint32_t timeoutMs)
     return line;
 }
 
-// ===== 保存续传进度到 NVS =====
-static void saveProgress(uint32_t offset, const String &md5, const char *partLabel)
+// ===== 保存续传偏移到 NVS =====
+// 上电/每次上传开始时只写一次 MD5+目标分区身份；后续每 16KB 只更新偏移。
+// 原实现每次同时重写 3 个 key，2.5MB 固件约产生 450 条 NVS 记录；本设备 NVS
+// 分区只有 20KB，频繁写会加速磨损/压缩（复盘中断电后配置丢失的可疑诱因之一）。
+static void saveProgress(uint32_t offset)
 {
     otaPrefs.putUInt(OTA_KEY_OFF, offset);
-    otaPrefs.putString(OTA_KEY_MD5, md5);
-    otaPrefs.putString(OTA_KEY_PART, partLabel);
 }
 
 // ===== 校验写入区域的 MD5 =====
@@ -290,6 +291,10 @@ static void handleClient(WiFiClient &client)
             client.println("E erase-failed");
             return;
         }
+        // 新会话：写入一次身份（MD5 + 目标分区）并从偏移 0 开始记录
+        otaPrefs.putString(OTA_KEY_MD5, reqMd5);
+        otaPrefs.putString(OTA_KEY_PART, target->label);
+        otaPrefs.putUInt(OTA_KEY_OFF, 0);
         Serial.printf("[OTA] 已擦除分区 %s，全新写入\n", target->label);
     }
     else
@@ -311,7 +316,7 @@ static void handleClient(WiFiClient &client)
     {
         if (!client.connected())
         {
-            saveProgress(written, reqMd5, target->label);
+            saveProgress(written);
             Serial.printf("[OTA] 连接断开，已保存进度 %u/%u\n", written, totalSize);
             otaUiSetState("连接中断，正在重连");
             ota_ui_idle_start = millis();
@@ -336,7 +341,7 @@ static void handleClient(WiFiClient &client)
             avail = client.available();
             if (avail == 0)
             {
-                saveProgress(written, reqMd5, target->label);
+                saveProgress(written);
                 Serial.printf("[OTA] 接收空闲超时，已保存进度 %u/%u\n", written, totalSize);
                 otaUiSetState("连接中断，正在重连");
                 ota_ui_idle_start = millis();
@@ -367,14 +372,14 @@ static void handleClient(WiFiClient &client)
             otaUiSetState("升级失败");
             ota_ui_idle_start = millis();
             client.println("E write-failed");
-            saveProgress(written, reqMd5, target->label);
+            saveProgress(written);
             return;
         }
 
         written += r;
         if (written - lastNvsSave >= OTA_NVS_SAVE_INTERVAL)
         {
-            saveProgress(written, reqMd5, target->label);
+            saveProgress(written);
             lastNvsSave = written;
         }
         client.printf("A %u\n", written);  // 每块确认

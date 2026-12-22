@@ -25,7 +25,8 @@ void ina3221_init()
     INA.setBusVoltageConversionTime(2);
     INA.setShuntVoltageConversionTime(2);
     ina3221_timer = lv_timer_create(ina3221_task, 100, NULL);
-    rgbled_timer = lv_timer_create(rgbled_task, 1, NULL);
+    // 20ms：人眼呼吸足够流畅；三灯合并一次 show 后避免 1ms 任务长时间关中断
+    rgbled_timer = lv_timer_create(rgbled_task, 20, NULL);
 }
 
 void ina3221_task(lv_timer_t *timer)
@@ -48,6 +49,7 @@ void rgbled_task(lv_timer_t *timer)
     RGB_Power(rgb_channel[0], power_channel[0]); // 设置LED颜色
     RGB_Power(rgb_channel[1], power_channel[1]); // 设置LED颜色
     RGB_Power(rgb_channel[2], power_channel[2]); // 设置LED颜色
+    RGB_show(); // 三灯统一刷新（原每个 RGB_Power 内各 show 一次）
 }
 
 float ina3221_get_voltage(int channel)

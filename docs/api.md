@@ -91,7 +91,7 @@ curl -s -X POST http://<ip>/api/reset
 - `ready`：传感器首次采样后为 `true`。**启动早期 `powerW:0` / `temperatureC:25.0` 是种子值而非实测**，客户端在 `ready:false` 时应显示 `--`。
 - `rssi`：WiFi 信号强度，**dBm**（负整数，如 `-55`，越接近 0 越强），`int`。仅设备已连接 WiFi 时存在，未连接时**省略**（客户端缺失应显示 `--`）。与 WS 传感器帧同源。
 - `ntcFault`：NTC 温度采样故障标志，`bool`。`true` 时 `temperatureC`/`systemTemp` 不可信（传感器开路/短路等），固件已按安全档处理风扇；客户端应显示温度异常。附加字段，缺失按 `false` 处理。
-- `wifiProvisioned`：项目自身 NVS 的 WiFi 配置是否非空，`bool`（诊断用附加字段）。`false` 表示重启后可能只能依赖 ESP32 驱动凭据自动回连，进入配网门户后可能丢失。
+- `wifiProvisioned`：项目自身的 WiFi 配置（启动时从 NVS 加载或门户保存后的 RAM 值）是否非空，`bool`（诊断用附加字段）。`false` 表示重启后可能只能依赖 ESP32 驱动凭据自动回连，进入配网门户后可能丢失。
 - 其余字段与 WS 传感器帧同构（group 编号反转映射见附录现状注记）。勿用 `total_power`/`temperature` 类扁平幽灵键。
 - 值语义：传感器值为设备侧 100/200ms 定时器缓存，本端点直接读缓存（无新增 I2C 事务）。
 
@@ -133,7 +133,7 @@ x-www-form-urlencoded:     type=fan&state=1
 - `state`：`true`/`"1"` → 开；`false`/`"0"`/其余 → **关**（垃圾输入走安全方向）。
 
 **响应**：
-- `200 OK` + 响应体为最新 `switches` 对象（写是同步完成的，**无需二次读回轮询**）：
+- `200 OK` + 响应体为本次请求后的 `switches` 对象（响应体反映请求值；实际 GPIO/LVGL/NVS 副作用由主循环命令队列在下一轮 loop 执行，完成后向所有 WebSocket 客户端广播；通常**无需二次读回轮询**）：
   `{"switches":{"typeC32":true,"typeC1":true,"usbA":true,"fan":true,"fanTemp":true,"chargeLed":true}}`
 - `400` + 错误信封（缺参 / 未知 type）
 - `429` + 错误信封（限流）

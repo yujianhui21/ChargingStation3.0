@@ -14,6 +14,7 @@
 
 void RGB_init();
 void RGB_Power(uint8_t i, float power);
+void RGB_show();
 void RGB_clear();
 
 #endif

@@ -179,7 +179,7 @@ uint8_t hour, minute, second, week;
 // 从已同步的 NTP 时间统一刷新时钟/星期/WiFi 页 TIME 标签（仅主循环调用）。
 // ui_SYNCTIME 原来只在 s_ntp_updated 瞬间写一次，断线分支改成 00:00:00 后，
 // 驱动自动重连或后续 NTP 未立即成功时会长期保留 00:00:00（真机反馈）。
-static void update_time_ui_from_client()
+static void update_time_ui_from_client(bool update_wifi_time = true)
 {
     if (!timeClient.isTimeSet()) return;
     week = timeClient.getDay();
@@ -190,7 +190,10 @@ static void update_time_ui_from_client()
     lv_label_set_text_fmt(ui_WHour, "%02d", hour);
     lv_label_set_text_fmt(ui_WMinute, "%02d", minute);
     lv_label_set_text_fmt(ui_WSecond, "%02d", second);
-    lv_label_set_text_fmt(ui_SYNCTIME, "%02d:%02d:%02d", hour, minute, second);
+    if (update_wifi_time)
+    {
+        lv_label_set_text_fmt(ui_SYNCTIME, "%02d:%02d:%02d", hour, minute, second);
+    }
 
     switch (week)
     {
@@ -206,8 +209,10 @@ static void update_time_ui_from_client()
 
 void time_server_refresh(lv_timer_t *timer)
 {
-    // 时钟每秒走时同步刷新全部时间标签（含 WiFi 页 TIME），避免重连后停在旧值
-    update_time_ui_from_client();
+    // 离线时跳过 ui_SYNCTIME：断线分支固定显示 00:00:00，若这里仍每 500ms
+    // 用缓存时间覆盖会造成 00:00:00 ↔ 旧时间 来回闪烁；在线时 WiFi 页 TIME 随
+    // 秒走时，重连后由 sync_wifi_connected_ui() 恢复显示
+    update_time_ui_from_client(WiFi.status() == WL_CONNECTED);
 }
 
 // WiFi 页显示自愈：只看实际连接状态与当前标签是否一致，不依赖"由谁重连"。
@@ -283,8 +288,17 @@ void time_server_update()
         // 断线恢复的界面刷新：不再只由 worker 的 s_wifi_reconnected 触发。
         // WiFi 驱动 setAutoReconnect(true) 的后台重连不会置该标志，必须按实际
         // WiFi.status 与标签差异自愈（真机夜间断线恢复后仍显示未连接的直接原因）
-        if (s_wifi_reconnected) s_wifi_reconnected = false;   // 消费 worker 事件；界面统一走下面校验
-        sync_wifi_connected_ui();
+        bool reconnect_event = s_wifi_reconnected;
+        if (reconnect_event) s_wifi_reconnected = false;   // 消费 worker 事件
+        // 每 500ms 做一次自愈核验（worker 重连事件立即触发）：sync 内会创建
+        // SSID/IP String，若每圈主循环都调用会造成无谓堆分配/碎片
+        static unsigned long last_wifi_ui_check = 0;
+        unsigned long now_ui = millis();
+        if (reconnect_event || last_wifi_ui_check == 0 || now_ui - last_wifi_ui_check >= 500)
+        {
+            last_wifi_ui_check = now_ui;
+            sync_wifi_connected_ui();
+        }
         // 周期性确认 HTTP 服务仍在监听（门户结束时 WiFiManager 服务器释放端口
         // 与 web_server_start 存在竞争，首次 bind 可能失败；AsyncServer::begin
         // 在已启动时直接返回，开销极小）。门户期间 time_server_update 提前 return，

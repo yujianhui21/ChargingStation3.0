@@ -1,6 +1,5 @@
 #include <rgbled.h>
 
-unsigned long last_breath_time = 0;  // 记录上次呼吸效果更新时间
 uint16_t breath_brightness = 512;     // 当前呼吸亮度值
 bool breath_increasing = false;      // 亮度是否在增加
 
@@ -28,7 +27,6 @@ void RGB_init()
     // 对于序号为0和1的LED，功率小于5瓦也不亮
     if (!led_enabled || power < 1.0 || (i <= 1 && power < 5.0)) {
       strip.setPixelColor(i, 0);  // 设置为黑色（关闭）
-      strip.show();
       return;
     }
 
@@ -70,6 +68,12 @@ void RGB_init()
     
     // 设置指定LED的颜色
     strip.setPixelColor(i, color);
+  }
+
+  // 三颗灯统一刷新一次（原实现在 RGB_Power 内每颗各 show 一次，1ms 定时器下
+  // 每秒 3000 次 show，长时间关中断约 27% CPU；现由 20ms 任务三灯后统一 show）
+  void RGB_show()
+  {
     strip.show();
   }
   
