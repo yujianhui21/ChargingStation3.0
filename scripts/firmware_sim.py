@@ -182,7 +182,7 @@ def handle_rest(method, url, headers, body, ip_key):
 
     if method == "GET" and path == "/api/status":
         return 200, {"switches": switches_json(), "powerW": 0.0, "temperatureC": 25.0,
-                     "ready": True, "ntcFault": STATE.ntc_fault}
+                     "ready": True, "ntcFault": STATE.ntc_fault, "wifiProvisioned": True}
     if method == "GET" and path == "/api/info":
         return 200, {"name": "多协议桌面充电站3.0", "model": "CS-3.0",
                      "fw": FIRMWARE_VERSION, "contract": "1.0", "mac": "AA:BB:CC:DD:EE:FF",

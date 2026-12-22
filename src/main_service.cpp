@@ -13,6 +13,7 @@ bool wifiSavedPending();
 void mdns_service_init();
 void discovery_init();
 void ota_init();
+void web_server_start();   // 定义于 web_server.cpp：恢复/确认 HTTP 服务监听（AsyncServer::begin 幂等）
 
 WiFiUDP ntpUDP;
 NTPClient timeClient(ntpUDP);
@@ -246,6 +247,10 @@ static void sync_wifi_connected_ui()
     {
         // 先恢复 TIME（NTP 时间仍有效时立即结束 00:00:00；未同步则由 NetWorker 重试）
         update_time_ui_from_client();
+        // 恢复 HTTP 服务：门户/自动重连恢复路径若只补 mDNS/UDP/OTA 而漏了
+        // web_server_start，会出现设备能 ping、OTA 3232 可连、80 拒绝连接。
+        // AsyncServer::begin 幂等；若门户刚停止导致本次绑定失败，下面周期性确认会重试。
+        web_server_start();
         // 网络服务 init 幂等：补齐 setup 时 WiFi 未连接而跳过的 mDNS/UDP/OTA；
         // 自动重连同样需要一次天气刷新（原 NetWorker 重连路径才触发）
         mdns_service_init();
@@ -280,6 +285,16 @@ void time_server_update()
         // WiFi.status 与标签差异自愈（真机夜间断线恢复后仍显示未连接的直接原因）
         if (s_wifi_reconnected) s_wifi_reconnected = false;   // 消费 worker 事件；界面统一走下面校验
         sync_wifi_connected_ui();
+        // 周期性确认 HTTP 服务仍在监听（门户结束时 WiFiManager 服务器释放端口
+        // 与 web_server_start 存在竞争，首次 bind 可能失败；AsyncServer::begin
+        // 在已启动时直接返回，开销极小）。门户期间 time_server_update 提前 return，
+        // 不会在这里抢占 80 端口。
+        static unsigned long last_web_check = 0;
+        if (millis() - last_web_check >= 1000)
+        {
+            last_web_check = millis();
+            web_server_start();
+        }
 
         // NTP 刚成功取到时间 → 更新时间显示，并请求一次天气抓取
         if (s_ntp_updated)

@@ -373,14 +373,16 @@ def test_wifi_ui_recovery_model():
             self.btn, self.time_label = "更新天气时间", "12:34:56"
             self.ui_connected = True
             self.weather_seq = 0
+            self.web_started = True
 
         def tick(self, connected, time_set=True, clock="12:34:56",
-                 ssid="home", ip="192.168.1.7", portal=False, offline_long=True):
+                 ssid="home", ip="192.168.1.7", portal=False, offline_long=True, bind_ok=True):
             if portal:
                 # 门户期间 wificonfig() 写热点占位，主循环置 ui_connected=false
                 self.status, self.ssid_label, self.ip_label = "请连接至热点", "ChargingStation", "192.168.4.1"
                 self.btn = "启动无线配网"
                 self.ui_connected = False
+                self.web_started = False   # 门户占用 80 端口，web_server_stop()
                 return
             if connected:
                 stale = (self.status != "已连接" or self.ssid_label != ssid
@@ -398,6 +400,10 @@ def test_wifi_ui_recovery_model():
                     self.ui_connected = True
                 if time_set:
                     self.time_label = clock
+                # 恢复后 web_server_start()；若门户释放端口存在竞争导致首次失败，
+                # 在线分支的周期性确认会在下一轮重试（AsyncServer::begin 幂等）
+                if not self.web_started and bind_ok:
+                    self.web_started = True
             else:
                 self.ui_connected = False
                 if offline_long:
@@ -418,9 +424,13 @@ def test_wifi_ui_recovery_model():
     check("在线期间 SSID/IP 变化会刷新标签",
           ui.ssid_label == "home-5G" and ui.ip_label == "192.168.1.8")
     ui.tick(connected=True, portal=True)           # 进入门户
-    ui.tick(connected=True, ssid="home-5G", ip="192.168.1.8")  # 门户超时关闭但 STA 实际仍在线
+    check("门户期间 HTTP 服务已停止（端口交给配网门户）", ui.web_started is False)
+    ui.tick(connected=True, ssid="home-5G", ip="192.168.1.8", bind_ok=False)  # 首次绑定失败
     check("门户结束/超时后已连接标签自愈",
           ui.status == "已连接" and ui.ssid_label == "home-5G" and ui.btn == "更新天气时间")
+    check("门户释放端口竞争导致首次 HTTP 绑定失败：暂未恢复", ui.web_started is False)
+    ui.tick(connected=True, ssid="home-5G", ip="192.168.1.8")  # 周期性确认重试
+    check("在线分支周期性确认后 HTTP 服务恢复", ui.web_started is True)
 
 
 def main():

@@ -2022,6 +2022,9 @@ const char index_html[] PROGMEM = R"rawliteral(
       }
       // NTC 采样故障标志（附加字段，契约只增不改）：true 时温度读数不可信
       doc["ntcFault"] = ntc_fault;
+      // 项目自身 NVS 是否存有 WiFi 配置（诊断用附加字段）：false 表示仅可能依赖
+      // ESP32 驱动凭据，进一次配网门户（wm.resetSettings）或清驱动后会丢失自动回连
+      doc["wifiProvisioned"] = strlen(wifisetting.sta_ssid) > 0;
       String jsonString;
       serializeJson(doc, jsonString);
       req->send(200, "application/json", jsonString);
