@@ -175,17 +175,84 @@ void time_server_setsynctime(float updateInterval)
 }
 
 uint8_t hour, minute, second, week;
+// 从已同步的 NTP 时间统一刷新时钟/星期/WiFi 页 TIME 标签（仅主循环调用）。
+// ui_SYNCTIME 原来只在 s_ntp_updated 瞬间写一次，断线分支改成 00:00:00 后，
+// 驱动自动重连或后续 NTP 未立即成功时会长期保留 00:00:00（真机反馈）。
+static void update_time_ui_from_client()
+{
+    if (!timeClient.isTimeSet()) return;
+    week = timeClient.getDay();
+    hour = timeClient.getHours();
+    minute = timeClient.getMinutes();
+    second = timeClient.getSeconds();
+
+    lv_label_set_text_fmt(ui_WHour, "%02d", hour);
+    lv_label_set_text_fmt(ui_WMinute, "%02d", minute);
+    lv_label_set_text_fmt(ui_WSecond, "%02d", second);
+    lv_label_set_text_fmt(ui_SYNCTIME, "%02d:%02d:%02d", hour, minute, second);
+
+    switch (week)
+    {
+    case 0: lv_label_set_text(ui_Week, "周日"); break;
+    case 1: lv_label_set_text(ui_Week, "周一"); break;
+    case 2: lv_label_set_text(ui_Week, "周二"); break;
+    case 3: lv_label_set_text(ui_Week, "周三"); break;
+    case 4: lv_label_set_text(ui_Week, "周四"); break;
+    case 5: lv_label_set_text(ui_Week, "周五"); break;
+    case 6: lv_label_set_text(ui_Week, "周六"); break;
+    }
+}
+
 void time_server_refresh(lv_timer_t *timer)
 {
-    if(timeClient.isTimeSet() == true)
+    // 时钟每秒走时同步刷新全部时间标签（含 WiFi 页 TIME），避免重连后停在旧值
+    update_time_ui_from_client();
+}
+
+// WiFi 页显示自愈：只看实际连接状态与当前标签是否一致，不依赖"由谁重连"。
+// 真机问题：夜间/路由器重启导致短时断线时，断线分支把页面写成
+// "未连接/NONE/NONE/00:00:00"；ESP32 WiFi 驱动在后台 setAutoReconnect 成功时
+// 不走 NetWorker 的 s_wifi_reconnected 分支，原在线分支不会恢复这些标签，
+// 于是后台可访问但屏幕一直显示未连接。本函数在在线分支持续校验并修复。
+static bool s_wifi_ui_connected = false;
+
+static void sync_wifi_connected_ui()
+{
+    String ssid = WiFi.SSID();
+    String ip = WiFi.localIP().toString();
+    const char *statusText = lv_label_get_text(ui_WIFIStatus);
+    const char *ssidText = lv_label_get_text(ui_SSID);
+    const char *ipText = lv_label_get_text(ui_IPADDR);
+    const char *startText = lv_label_get_text(ui_TextWIFIStart);
+    bool stale = statusText == nullptr || strcmp(statusText, "已连接") != 0
+              || ssidText == nullptr || strcmp(ssidText, ssid.c_str()) != 0
+              || ipText == nullptr || strcmp(ipText, ip.c_str()) != 0
+              || startText == nullptr || strcmp(startText, "更新天气时间") != 0;
+    if (!stale)
     {
-        hour = timeClient.getHours();
-        minute = timeClient.getMinutes();
-        second = timeClient.getSeconds();
-        
-        lv_label_set_text_fmt(ui_WHour, "%02d", hour);
-        lv_label_set_text_fmt(ui_WMinute, "%02d", minute);
-        lv_label_set_text_fmt(ui_WSecond, "%02d", second);
+        s_wifi_ui_connected = true;
+        return;
+    }
+
+    bool recovered = !s_wifi_ui_connected;
+    lv_label_set_text(ui_WIFIStatus, "已连接");
+    lv_label_set_text(ui_TextWIFIStart, "更新天气时间");
+    lv_label_set_text(ui_SSID, ssid.c_str());
+    lv_label_set_text(ui_IPADDR, ip.c_str());
+    lv_img_set_src(ui_ImageWiFi, &ui_img_593743026);
+    s_wifi_ui_connected = true;
+
+    if (recovered)
+    {
+        // 先恢复 TIME（NTP 时间仍有效时立即结束 00:00:00；未同步则由 NetWorker 重试）
+        update_time_ui_from_client();
+        // 网络服务 init 幂等：补齐 setup 时 WiFi 未连接而跳过的 mDNS/UDP/OTA；
+        // 自动重连同样需要一次天气刷新（原 NetWorker 重连路径才触发）
+        mdns_service_init();
+        discovery_init();
+        ota_init();
+        weather_request_refresh();
+        Serial.printf("[WiFi] 检测到已连接，界面恢复: %s (%s)\n", ssid.c_str(), ip.c_str());
     }
 }
 
@@ -196,6 +263,9 @@ void time_server_update()
     // 避免覆盖配置门户的"请连接至热点"界面、或干扰门户工作
     if (wificonfig_flag == true)
     {
+        // 门户期间 WiFi 页由 wificonfig() 显示热点占位；置 false 使门户结束/超时后
+        // 在线分支能重新核对并恢复真实连接信息
+        s_wifi_ui_connected = false;
         return;
     }
 
@@ -205,55 +275,17 @@ void time_server_update()
 
         // ===== 消费 NetWorker 任务通知（LVGL 非线程安全，所有 lv_* 调用留在主循环） =====
 
-        // 60s 断线重连刚成功 → 刷新"已连接"状态界面（原阻塞重连分支的 UI 部分）
-        if (s_wifi_reconnected)
-        {
-            s_wifi_reconnected = false;
-            lv_label_set_text(ui_WIFIStatus, "已连接");
-            lv_label_set_text(ui_TextWIFIStart, "更新天气时间");
-            lv_label_set_text(ui_SSID, WiFi.SSID().c_str());
-            lv_label_set_text(ui_IPADDR, WiFi.localIP().toString().c_str());
-            lv_img_set_src(ui_ImageWiFi, &ui_img_593743026);
-            // 补启动 setup 阶段因 WiFi 未连接而跳过的网络服务（init 幂等）：
-            // 原实现只在配网门户保存路径补启动，NetWorker 自动重连后 mDNS/UDP 发现/OTA 一直缺失
-            mdns_service_init();
-            discovery_init();
-            ota_init();
-        }
+        // 断线恢复的界面刷新：不再只由 worker 的 s_wifi_reconnected 触发。
+        // WiFi 驱动 setAutoReconnect(true) 的后台重连不会置该标志，必须按实际
+        // WiFi.status 与标签差异自愈（真机夜间断线恢复后仍显示未连接的直接原因）
+        if (s_wifi_reconnected) s_wifi_reconnected = false;   // 消费 worker 事件；界面统一走下面校验
+        sync_wifi_connected_ui();
 
         // NTP 刚成功取到时间 → 更新时间显示，并请求一次天气抓取
         if (s_ntp_updated)
         {
             s_ntp_updated = false;
-            week = timeClient.getDay();
-            hour = timeClient.getHours();
-            minute = timeClient.getMinutes();
-            second = timeClient.getSeconds();
-            lv_label_set_text_fmt(ui_SYNCTIME, "%02d:%02d:%02d", hour, minute, second);
-            switch (week)
-            {
-            case 0:
-                lv_label_set_text(ui_Week, "周日");
-                break;
-            case 1:
-                lv_label_set_text(ui_Week, "周一");
-                break;
-            case 2:
-                lv_label_set_text(ui_Week, "周二");
-                break;
-            case 3:
-                lv_label_set_text(ui_Week, "周三");
-                break;
-            case 4:
-                lv_label_set_text(ui_Week, "周四");
-                break;
-            case 5:
-                lv_label_set_text(ui_Week, "周五");
-                break;
-            case 6:
-                lv_label_set_text(ui_Week, "周六");
-                break;
-            }
+            update_time_ui_from_client();
             s_weather_request_seq++;   //NTP 成功后请求一次天气刷新（worker 消费）
         }
 
@@ -269,6 +301,9 @@ void time_server_update()
     }
     else
     {
+        // 一检测到断线就标记界面未连接：即使随后驱动自动重连成功（<1s 抖动不写
+        // 断线占位），在线分支也会重新核验真实状态
+        s_wifi_ui_connected = false;
         if(millis() - reconnect_ui_timer > 1000)
         {
             lv_label_set_text(ui_WIFIStatus, "未连接");

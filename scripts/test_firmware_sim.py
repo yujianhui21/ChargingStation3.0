@@ -364,6 +364,65 @@ def test_unit_logic():
     check("INA219 P=V×I 自洽", abs(p - v * i) < 1e-9 and p == 36.0, "p=%s" % p)
 
 
+def test_wifi_ui_recovery_model():
+    """真机反馈：驱动后台自动重连成功但不走 worker 重连标志，屏幕停在未连接/NONE/00:00:00。
+    这里用最小状态机镜像修复后的主循环在线分支：只看实际连接与标签差异自愈。"""
+    class WifiUi:
+        def __init__(self):
+            self.status, self.ssid_label, self.ip_label = "已连接", "home", "192.168.1.7"
+            self.btn, self.time_label = "更新天气时间", "12:34:56"
+            self.ui_connected = True
+            self.weather_seq = 0
+
+        def tick(self, connected, time_set=True, clock="12:34:56",
+                 ssid="home", ip="192.168.1.7", portal=False, offline_long=True):
+            if portal:
+                # 门户期间 wificonfig() 写热点占位，主循环置 ui_connected=false
+                self.status, self.ssid_label, self.ip_label = "请连接至热点", "ChargingStation", "192.168.4.1"
+                self.btn = "启动无线配网"
+                self.ui_connected = False
+                return
+            if connected:
+                stale = (self.status != "已连接" or self.ssid_label != ssid
+                         or self.ip_label != ip or self.btn != "更新天气时间")
+                if stale:
+                    recovered = not self.ui_connected
+                    self.status, self.ssid_label, self.ip_label = "已连接", ssid, ip
+                    self.btn = "更新天气时间"
+                    self.ui_connected = True
+                    if recovered:
+                        if time_set:
+                            self.time_label = clock
+                        self.weather_seq += 1
+                else:
+                    self.ui_connected = True
+                if time_set:
+                    self.time_label = clock
+            else:
+                self.ui_connected = False
+                if offline_long:
+                    self.status, self.ssid_label, self.ip_label = "未连接", "NONE", "NONE"
+                    self.time_label, self.btn = "00:00:00", "启动无线配网"
+
+    ui = WifiUi()
+    ui.tick(connected=False)                       # 夜间路由器重启，断线超过 1 秒
+    check("断线后 UI 进入未连接占位", ui.status == "未连接" and ui.time_label == "00:00:00")
+    seq_before = ui.weather_seq
+    ui.tick(connected=True)                        # 驱动 setAutoReconnect 成功（不置 worker 标志）
+    check("驱动自动重连后 UI 自愈为已连接/SSID/IP/时间",
+          ui.status == "已连接" and ui.ssid_label == "home"
+          and ui.ip_label == "192.168.1.7" and ui.time_label == "12:34:56",
+          "%s/%s/%s/%s" % (ui.status, ui.ssid_label, ui.ip_label, ui.time_label))
+    check("自动重连恢复后请求一次天气刷新", ui.weather_seq == seq_before + 1)
+    ui.tick(connected=True, ssid="home-5G", ip="192.168.1.8")
+    check("在线期间 SSID/IP 变化会刷新标签",
+          ui.ssid_label == "home-5G" and ui.ip_label == "192.168.1.8")
+    ui.tick(connected=True, portal=True)           # 进入门户
+    ui.tick(connected=True, ssid="home-5G", ip="192.168.1.8")  # 门户超时关闭但 STA 实际仍在线
+    check("门户结束/超时后已连接标签自愈",
+          ui.status == "已连接" and ui.ssid_label == "home-5G" and ui.btn == "更新天气时间")
+
+
 def main():
     ports, _ = sim.start_servers()
     http_port, ws_port, ota_port = ports["http"], ports["ws"], ports["ota"]
@@ -373,6 +432,7 @@ def main():
         test_ws(ws_port)
         test_ota(ota_port)
         test_unit_logic()
+        test_wifi_ui_recovery_model()
     finally:
         pass
     print("-" * 50)
